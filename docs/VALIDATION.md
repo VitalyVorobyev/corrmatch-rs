@@ -17,6 +17,8 @@ with default settings.
 | Position and rotation | 128 of 128 | 120 | 1 px, 1° | 0.31 px, 0.69° |
 | Position, rotation and scale | 40 of 40 | not available | | 0.17 px, 0.22°, 0.0072 |
 
+The median error of the position search is 0.004 px.
+
 **File cases** (`crates/corrmatch/tests/synthetic_validation.rs` and
 `crates/corrmatch-py/python/tests/test_synthetic.py`). The 15 cases in
 `synthetic_cases/` cover blur, noise, lighting, occlusion, borders, similar

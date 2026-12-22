@@ -78,7 +78,7 @@ incompatibly; see [Moving from 0.2](#moving-from-02).
   `best`.
 - Results change slightly, so re-check stored scores and thresholds. Templates
   around 32 pixels take longer, larger ones are faster; see
-  [performance](performance.md).
+  [performance](docs/PERFORMANCE.md).
 
 ## 0.2.6 - 2026-12-22
 

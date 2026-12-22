@@ -1,4 +1,7 @@
-# corrmatch
+<h1>
+  <a href="https://vitavision.dev/"><img src="https://github.com/VitalyVorobyev/corrmatch-rs/raw/main/book/images/vv-favicon-dark.svg" alt="vitavision.dev" height="48" align="left"></a>
+  &nbsp;corrmatch
+</h1>
 
 [![CI](https://github.com/VitalyVorobyev/corrmatch-rs/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/VitalyVorobyev/corrmatch-rs/actions/workflows/ci.yml)
 [![crates.io](https://img.shields.io/crates/v/corrmatch.svg)](https://crates.io/crates/corrmatch)
@@ -7,7 +10,7 @@
 
 Finds a grayscale template in an image: position, and optionally rotation and
 scale, to a fraction of a pixel. Written in Rust, with packages for Python and
-the browser. Part of [vitavision.dev](https://vitavision.dev/).
+the browser.
 
 ![Five brackets of different rotation and size, each found and outlined](https://github.com/VitalyVorobyev/corrmatch-rs/raw/main/book/images/matches.png)
 
@@ -85,7 +88,7 @@ Look elsewhere if
 only what can occur:
 
 ```rust
-use corrmatch::{AngleRange, CompileConfig, RotationSearch, ScaleSearch};
+use corrmatch::{CompileConfig, RotationSearch, ScaleSearch};
 
 // Position only.
 let config = CompileConfig::default();
@@ -120,21 +123,9 @@ so 0 is perfect. Higher is always better.
 ![Pipeline: compile, coarse scan, select, refine per level, localize](https://github.com/VitalyVorobyev/corrmatch-rs/raw/main/book/images/pipeline.svg)
 
 Image and template are halved repeatedly. The smallest copies are searched
-exhaustively, and the best candidates are followed back to full resolution. Two
-details decide whether this finds the object:
-
-- **When to stop halving.** A template of a few pixels matches anywhere. Halving
-  stops before its shorter side falls below 12 pixels, or when its contrast is
-  gone.
-- **How to halve.** Averaging 2×2 pixels leaves aliasing: fine detail turns into
-  a pattern that depends on where the object sits on the pixel grid. The filter
-  `[1 3 3 1]/8` leaves a quarter as much energy at the new resolution limit. Below,
-  the same patch is cut out before and after halving twice:
-
-![The template and the image differ less with the 1 3 3 1 filter: ZNCC 0.65 instead of 0.41](https://github.com/VitalyVorobyev/corrmatch-rs/raw/main/book/images/pyramid.png)
-
-Sums over `u8` and `u16` pixels are exact integers, and `f32` pixels are always
-added in the same order. That is what makes results reproducible.
+exhaustively, and the best candidates are followed back to full resolution.
+[Design](https://github.com/VitalyVorobyev/corrmatch-rs/blob/main/docs/DESIGN.md) explains
+the choices that decide whether this finds the object.
 
 ## Accuracy
 
@@ -148,8 +139,8 @@ Templates measure 32×32 to 160×24 pixels.
 | Position and rotation | 128 of 128 | 0.31 px, 0.69° |
 | Position, rotation and scale | 40 of 40 | 0.17 px, 0.22°, 0.7 % |
 
-Typical errors are much smaller. The largest ones come from the sub-pixel fit,
-which an uneven background next to the object can pull to one side.
+The median position error is 0.004 px. The largest errors come from the sub-pixel
+fit, which an uneven background next to the object can pull to one side.
 [Validation](https://github.com/VitalyVorobyev/corrmatch-rs/blob/main/docs/VALIDATION.md)
 describes these tests and the file-based cases.
 
@@ -163,7 +154,7 @@ One core of an Apple M4 Pro, features `rayon` and `simd`:
 | Position and any rotation | 640×480 | 60 ms | 15 ms | 6.1 ms | 1.9 ms |
 
 Small templates take *longer*, because they cannot be halved as often. See
-[performance](https://github.com/VitalyVorobyev/corrmatch-rs/blob/main/performance.md)
+[performance](https://github.com/VitalyVorobyev/corrmatch-rs/blob/main/docs/PERFORMANCE.md)
 for the method and a comparison with 0.2.
 
 ## Features

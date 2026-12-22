@@ -1,46 +1,68 @@
-# AGENTS.md
+# Working on corrmatch
 
-## Project purpose
-CorrMatch is a Rust library for CPU-first template matching with ZNCC and SSD.
-It searches position, rotation and scale from coarse to fine on an image pyramid.
-The focus is deterministic, reproducible matching for vision pipelines.
-Primary use cases include industrial inspection and document alignment.
-The crate prioritizes correctness, predictable performance, and minimal deps.
+corrmatch finds a grayscale template in an image: position, optionally rotation
+and scale, scored with ZNCC or SSD, on the CPU. Correct and reproducible results
+come first, then speed, then few dependencies. GPU backends, OpenCV and feature
+matching are out of scope.
 
-## Non-goals
-- GPU backends or CUDA/OpenCL integrations.
-- OpenCV dependency or bindings.
-- End-to-end feature detection or keypoint pipelines.
+## Checks
 
-## Coding standards
-- Rust 2021, stable toolchain.
-- Every public item must have rustdoc.
-- Prefer `Result<T, CorrMatchError>` with `thiserror`.
-- No allocations in hot loops unless justified.
-- No unsafe: the crate forbids it.
+Run after every change:
 
-## Testing standards
-- Unit tests for math/refinement correctness.
-- Property-ish tests with random synthetic images (rand) for invariants.
-- Add regression tests when bugs are found.
+```bash
+cargo fmt --all
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo test --workspace --all-features
+cargo test -p corrmatch --no-default-features   # the workspace enables most features
+cargo xtask emit-schemas --check                # after changing a configuration type
+```
 
-## Benchmark standards
-- Criterion benches live in `crates/corrmatch/benches/`, must be reproducible and documented.
+Python: `cd crates/corrmatch-py && maturin develop --release && pytest python/tests
+&& mypy --strict python/corrmatch`. Benchmarks: see `docs/PERFORMANCE.md`.
 
-## Feature policy
-- Default build must work with `--no-default-features`.
-- `rayon` and `simd` must not change results, not even in the last bit.
-- Parallel search is opt-in via `MatchConfig.parallel` and must remain deterministic.
+## Architecture
 
-## Documentation policy
-- README shows quickstart + feature flags.
-- CHANGELOG lists every visible change; ROADMAP holds open work only.
-- `CLAUDE.md` describes the architecture.
+### Workspace
+- `crates/corrmatch/` - the library
+- `crates/corrmatch-cli/` - JSON-driven command line tool
+- `crates/corrmatch-py/` - Python package (PyO3, maturin); public API in `python/corrmatch/`
+- `crates/corrmatch-wasm/` - npm package `@vitavision/corrmatch`
+- `xtask/` - `cargo xtask emit-schemas [--check]` writes the JSON Schemas
+- `synthetic_cases/` - ground-truth images, written by `tools/synth_cases/`
+- `tools/figures.py` - regenerates the images in `book/images/`
 
-## Build, test, and quality gates
+The configuration types in `crates/corrmatch/src/config.rs` are the only
+definition: the CLI, Python and npm packages use them through serde. After
+changing them, run `cargo xtask emit-schemas` and update
+`crates/corrmatch-py/python/corrmatch/config.py`.
 
-Always run after modifications:
+### Matching flow
+1. `Template::compile(&CompileConfig)` builds a `CompiledTemplate`: one level per
+   halving, each with an angle and a scale grid. Poses are rendered on first use.
+2. `Matcher::new(compiled, MatchConfig)` validates. `best_match` / `top_matches`:
+   exhaustive scan at the coarsest level, local maxima, one candidate per object,
+   refinement level by level, then sub-pixel and sub-step localization.
 
-* `cargo fmt --all`
-* `cargo clippy --workspace --all-targets --all-features -- -D warnings`
-* `cargo test --workspace --all-features`
+### Modules in `crates/corrmatch/src/`
+- `config.rs`, `bank/` (compiled templates, pose grids), `search/` (matcher)
+- `kernel/` - row kernels, window sums, scan for local maxima
+- `template/` - template, sampler (rotation and scale), plan (runs of pixels)
+- `image/` - views, owned images, pyramid, file loading
+- `pixel.rs` - sealed trait for `u8`, `u16`, `f32`
+- `lowlevel.rs` - building blocks for custom pipelines
+
+### Feature flags
+None is on by default: `rayon`, `simd` (run-time CPU dispatch through
+`multiversion`), `image-io`, `serde`, `schemars`, `tracing`.
+
+## Rules
+
+- Rust 2021, stable toolchain. No `unsafe`: the crate forbids it.
+- Every public item has rustdoc. Errors are `CorrMatchError`.
+- No allocation in hot loops unless justified.
+- Results are bit-identical for any thread count and instruction set. Sum integers
+  exactly, and add `f32` pixels in scan order.
+- The library works without any feature.
+- Compare kernels with a naive reference, use random synthetic images for
+  invariants, and add a regression test for every bug.
+- `CHANGELOG.md` lists every visible change; `ROADMAP.md` holds open work only.
