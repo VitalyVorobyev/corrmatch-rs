@@ -1,37 +1,26 @@
 //! Request parsing, validation and matching, free of any JavaScript types.
 
-use corrmatch::{
-    CompileConfig, CompileConfigNoRot, CompiledTemplate, CorrMatchError, ImageView, Match,
-    MatchConfig, Matcher, RotationMode, Template,
-};
+use corrmatch::{CompileConfig, ImageView, Match, MatchConfig, Matcher, Template};
 use serde::{Deserialize, Serialize};
 
 // Safety limits of the browser build. They are not tuning: they keep a request
-// from exhausting the WASM heap or looping forever, which would trap the module
-// instead of raising a catchable error.
+// from blocking the page for minutes.
 
 /// Largest accepted `top_k`.
 pub const MAX_TOP_K: usize = 256;
 /// Largest accepted `match.beam_width`.
 pub const MAX_BEAM_WIDTH: usize = 1024;
-/// Largest accepted `match.per_angle_topk`.
-pub const MAX_PER_ANGLE_TOPK: usize = 4096;
-/// Largest accepted `match.angle_half_range_steps`.
-pub const MAX_ANGLE_HALF_RANGE_STEPS: usize = 64;
 /// Smallest accepted rotation step in degrees.
 pub const MIN_ANGLE_STEP_DEG: f32 = 0.1;
-/// Largest accepted rotation step in degrees.
-pub const MAX_ANGLE_STEP_DEG: f32 = 360.0;
-/// Largest number of template pixels summed over all rotations of the level
-/// that is searched exhaustively.
-pub const MAX_COARSE_BANK_PIXELS: u64 = 1 << 24;
+/// Smallest accepted scale step.
+pub const MIN_SCALE_STEP: f32 = 0.001;
 
 /// Everything a match request can configure.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(default, deny_unknown_fields)]
 pub struct MatchRequestConfig {
-    /// Template preparation. With rotation disabled only `max_levels` is used.
+    /// Template preparation and the poses to search.
     pub compile: CompileConfig,
     /// Search settings.
     #[serde(rename = "match")]
@@ -51,41 +40,11 @@ impl Default for MatchRequestConfig {
     }
 }
 
-/// One match as returned to JavaScript.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct MatchRecord {
-    /// Left edge of the unrotated template placement, in pixels.
-    pub x: f32,
-    /// Top edge of the unrotated template placement, in pixels.
-    pub y: f32,
-    /// Template centre, pixel-centre coordinates.
-    pub center_x: f32,
-    /// Template centre, pixel-centre coordinates.
-    pub center_y: f32,
-    /// Clockwise rotation about the centre, in degrees.
-    pub angle_deg: f32,
-    /// ZNCC score, or negative sum of squared differences for SSD.
-    pub score: f32,
-}
-
-impl MatchRecord {
-    fn new(found: Match, template_width: usize, template_height: usize) -> Self {
-        Self {
-            x: found.x,
-            y: found.y,
-            center_x: found.x + (template_width as f32 - 1.0) * 0.5,
-            center_y: found.y + (template_height as f32 - 1.0) * 0.5,
-            angle_deg: found.angle_deg,
-            score: found.score,
-        }
-    }
-}
-
 /// Result document of a match request.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MatchResponse {
-    /// Matches in descending score order; empty when nothing passes `min_score`.
-    pub matches: Vec<MatchRecord>,
+    /// Matches in descending score order; empty when nothing is found.
+    pub matches: Vec<Match>,
     /// Width of the template that was searched for.
     pub template_width: usize,
     /// Height of the template that was searched for.
@@ -115,11 +74,10 @@ fn check_range(name: &str, value: usize, min: usize, max: usize) -> Result<(), S
     Ok(())
 }
 
-fn check_step(name: &str, value: f32) -> Result<(), String> {
-    if !(MIN_ANGLE_STEP_DEG..=MAX_ANGLE_STEP_DEG).contains(&value) {
+fn check_step(name: &str, value: f32, min: f32) -> Result<(), String> {
+    if value < min {
         return Err(format!(
-            "invalid config: {name} must be between {MIN_ANGLE_STEP_DEG} and \
-             {MAX_ANGLE_STEP_DEG} degrees, got {value}"
+            "invalid config: {name} must be at least {min}, got {value}"
         ));
     }
     Ok(())
@@ -136,22 +94,16 @@ fn validate(config: &MatchRequestConfig) -> Result<(), String> {
     }
     config.compile.validate().map_err(|e| e.to_string())?;
     matching.validate().map_err(|e| e.to_string())?;
-    check_step("compile.coarse_step_deg", config.compile.coarse_step_deg)?;
-    check_step("compile.min_step_deg", config.compile.min_step_deg)?;
+    // The coarse steps are at least as large.
+    if let Some(rotation) = &config.compile.rotation {
+        let name = "compile.rotation.min_step_deg";
+        check_step(name, rotation.min_step_deg, MIN_ANGLE_STEP_DEG)?;
+    }
+    if let Some(scale) = &config.compile.scale {
+        check_step("compile.scale.min_step", scale.min_step, MIN_SCALE_STEP)?;
+    }
     check_range("top_k", config.top_k, 1, MAX_TOP_K)?;
-    check_range("match.beam_width", matching.beam_width, 1, MAX_BEAM_WIDTH)?;
-    check_range(
-        "match.per_angle_topk",
-        matching.per_angle_topk,
-        1,
-        MAX_PER_ANGLE_TOPK,
-    )?;
-    check_range(
-        "match.angle_half_range_steps",
-        matching.angle_half_range_steps,
-        0,
-        MAX_ANGLE_HALF_RANGE_STEPS,
-    )
+    check_range("match.beam_width", matching.beam_width, 1, MAX_BEAM_WIDTH)
 }
 
 fn check_buffer(name: &str, data: &[u8], width: usize, height: usize) -> Result<(), String> {
@@ -172,77 +124,29 @@ fn check_buffer(name: &str, data: &[u8], width: usize, height: usize) -> Result<
     Ok(())
 }
 
-/// Rejects rotation searches whose exhaustively scanned bank would not fit in
-/// the WASM heap (small `max_levels` or `max_image_levels` with a large template).
-fn check_bank_size(template: &Template, config: &MatchRequestConfig) -> Result<(), String> {
-    // Without precomputation compiling is cheap, and tells the pyramid depth
-    // and angle grids the library will really use.
-    let mut compile = config.compile.clone();
-    compile.precompute_coarsest = false;
-    let planned =
-        CompiledTemplate::compile_rotated(template, compile).map_err(|e| e.to_string())?;
-
-    let level = config.matching.max_image_levels.min(planned.num_levels()) - 1;
-    let (Some(grid), Some((width, height))) =
-        (planned.angle_grid(level), planned.level_size(level))
-    else {
-        return Ok(());
-    };
-    let angles = grid.len() as u64;
-    if angles.saturating_mul(width as u64 * height as u64) > MAX_COARSE_BANK_PIXELS {
-        return Err(format!(
-            "rotation search too large: {angles} rotations of a {width}x{height} template \
-             level; raise compile.max_levels / match.max_image_levels, increase \
-             compile.coarse_step_deg or use a smaller template"
-        ));
-    }
-    Ok(())
-}
-
 fn run(
     image: ImageView<'_, u8>,
-    template: Vec<u8>,
-    template_width: usize,
-    template_height: usize,
+    template: ImageView<'_, u8>,
     config: &MatchRequestConfig,
 ) -> Result<MatchResponse, String> {
-    let (width, height) = (image.width(), image.height());
-    if template_width > width || template_height > height {
+    if template.width() > image.width() || template.height() > image.height() {
         return Err(format!(
-            "template {template_width}x{template_height} is larger than the image {width}x{height}"
+            "template {}x{} is larger than the image {}x{}",
+            template.width(),
+            template.height(),
+            image.width(),
+            image.height()
         ));
     }
-    let describe = |e: CorrMatchError| e.to_string();
-    let template = Template::new(template, template_width, template_height).map_err(describe)?;
-    let compiled = match config.matching.rotation {
-        RotationMode::Disabled => {
-            let mut compile = CompileConfigNoRot::default();
-            compile.max_levels = config.compile.max_levels;
-            CompiledTemplate::compile_unrotated(&template, compile)
-        }
-        // `RotationMode` is non-exhaustive; every other mode searches angles.
-        _ => {
-            check_bank_size(&template, config)?;
-            CompiledTemplate::compile_rotated(&template, config.compile.clone())
-        }
-    }
-    .map_err(describe)?;
-
-    let matcher = Matcher::new(compiled).with_config(config.matching.clone());
-    let found = match matcher.match_image_topk(image, config.top_k) {
-        Ok(found) => found,
-        // Nothing passed `min_score`, or the image has no textured window.
-        Err(CorrMatchError::NoCandidates { .. }) => Vec::new(),
-        Err(e) => return Err(describe(e)),
-    };
-
+    let matches = Template::from_view(template)
+        .and_then(|template| template.compile(&config.compile))
+        .and_then(|compiled| Matcher::new(compiled, config.matching.clone()))
+        .and_then(|matcher| matcher.top_matches(image, config.top_k))
+        .map_err(|e| e.to_string())?;
     Ok(MatchResponse {
-        matches: found
-            .into_iter()
-            .map(|m| MatchRecord::new(m, template_width, template_height))
-            .collect(),
-        template_width,
-        template_height,
+        matches,
+        template_width: template.width(),
+        template_height: template.height(),
     })
 }
 
@@ -264,13 +168,9 @@ pub fn match_template(
     check_buffer("image", image, width, height)?;
     check_buffer("template", template, template_width, template_height)?;
     let view = ImageView::from_slice(image, width, height).map_err(|e| e.to_string())?;
-    respond(&run(
-        view,
-        template.to_vec(),
-        template_width,
-        template_height,
-        &config,
-    )?)
+    let template = ImageView::from_slice(template, template_width, template_height)
+        .map_err(|e| e.to_string())?;
+    respond(&run(view, template, &config)?)
 }
 
 /// Converts `[x, y, width, height]` to integers inside a `width` x `height` image.
@@ -305,13 +205,7 @@ pub fn match_region(
     let config = parse_config(config_json)?;
     check_buffer("image", image, width, height)?;
     let [x, y, w, h] = check_region(region, width, height)?;
-    let template: Vec<u8> = image
-        .chunks_exact(width)
-        .skip(y)
-        .take(h)
-        .flat_map(|row| &row[x..x + w])
-        .copied()
-        .collect();
     let view = ImageView::from_slice(image, width, height).map_err(|e| e.to_string())?;
-    respond(&run(view, template, w, h, &config)?)
+    let template = view.roi(x, y, w, h).map_err(|e| e.to_string())?;
+    respond(&run(view, template, &config)?)
 }

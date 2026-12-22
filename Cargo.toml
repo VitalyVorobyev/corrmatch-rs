@@ -13,14 +13,13 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/VitalyVorobyev/corrmatch-rs"
 homepage = "https://vitalyvorobyev.github.io/corrmatch-rs/"
-documentation = "https://vitalyvorobyev.github.io/corrmatch-rs/"
 rust-version = "1.91"
-version = "0.2.6"
+version = "0.3.0"
 
 [workspace.dependencies]
-thiserror = "1"
+thiserror = "2"
 rayon = { version = "1" }
-wide = { version = "1" }
+multiversion = "0.9"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 tracing = { version = "0.1" }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -31,9 +30,14 @@ serde = { version = "1", features = ["derive"] }
 schemars = "1"
 clap = { version = "4", features = ["derive"] }
 
-pyo3 = { version = "0.29", features = ["extension-module", "abi3-py310"] }
-numpy = "0.29"
+pyo3 = { version = "0.30", features = ["extension-module", "abi3-py310"] }
+numpy = "0.30"
 ndarray = "0.17"
-pyo3-build-config = "0.29"
+pyo3-build-config = "0.30"
 
-corrmatch = { version = "0.2", path = "crates/corrmatch", features = ["image-io", "tracing", "rayon", "simd"] }
+corrmatch = { version = "0.3", path = "crates/corrmatch", features = ["image-io", "tracing", "rayon", "simd"] }
+
+# The matcher is pure number crunching: unoptimised tests take minutes. Debug
+# assertions and overflow checks stay on.
+[profile.dev]
+opt-level = 2

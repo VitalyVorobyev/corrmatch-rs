@@ -1,37 +1,37 @@
 # corrmatch-cli
 
-JSON-config driven CLI wrapper around the `corrmatch` library.
-
-## Build
-
-```bash
-cargo build -p corrmatch-cli
-```
-
-## Run
+Command line tool for [corrmatch](https://github.com/VitalyVorobyev/corrmatch-rs),
+driven by a JSON file.
 
 ```bash
-cargo run -p corrmatch-cli -- --config config.json
+cargo install corrmatch-cli
+corrmatch-cli --print-example > config.json
+corrmatch-cli --config config.json
 ```
 
-## Config schema and example
-
-```bash
-cargo run -p corrmatch-cli -- --print-schema
-cargo run -p corrmatch-cli -- --print-example
+```json
+{
+  "image_path": "image.png",
+  "template_path": "template.png",
+  "top_k": 3,
+  "compile": { "rotation": { "range": { "min_deg": -45, "max_deg": 45 } } },
+  "match": { "min_score": 0.7, "parallel": true }
+}
 ```
 
-Files:
-- Schema: `corrmatch-cli/config.schema.json`
-- Example: `corrmatch-cli/config.example.json`
+Only the two paths are required. Relative paths start at the working directory.
+The result is printed as JSON, or written to `output_path` if that is set:
 
-## Tracing
-
-Enable tracing output:
-
-```bash
-cargo run -p corrmatch-cli -- --config config.json --trace
+```json
+{
+  "matches": [
+    { "center_x": 159.5, "center_y": 119.5, "x": 120.0, "y": 90.0, "angle_deg": 22.5, "scale": 1.0, "score": 0.99 }
+  ],
+  "template_width": 80,
+  "template_height": 60
+}
 ```
 
-You can also use `RUST_LOG=corrmatch=info` to control verbosity.
-
+`compile` and `match` are the library's `CompileConfig` and `MatchConfig`.
+`corrmatch-cli --print-schema` prints the JSON Schema with a description of every
+field; unknown fields are rejected. `--trace` logs the time spent in each stage.

@@ -1,232 +1,182 @@
 <h1>
-  <a href="https://vitavision.dev/">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="book/images/vv-favicon-dark.svg">
-      <img src="book/images/vv-favicon-dark.svg" alt="vitavision.dev" height="48" align="left">
-    </picture>
-  </a>
+  <a href="https://vitavision.dev/"><img src="https://github.com/VitalyVorobyev/corrmatch-rs/raw/main/book/images/vv-favicon-dark.svg" alt="vitavision.dev" height="48" align="left"></a>
   &nbsp;corrmatch
 </h1>
 
 [![CI](https://github.com/VitalyVorobyev/corrmatch-rs/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/VitalyVorobyev/corrmatch-rs/actions/workflows/ci.yml)
-[![Python Tests](https://github.com/VitalyVorobyev/corrmatch-rs/actions/workflows/test_py.yml/badge.svg?branch=main)](https://github.com/VitalyVorobyev/corrmatch-rs/actions/workflows/test_py.yml)
-[![Security Audit](https://github.com/VitalyVorobyev/corrmatch-rs/actions/workflows/audit.yml/badge.svg?branch=main)](https://github.com/VitalyVorobyev/corrmatch-rs/actions/workflows/audit.yml)
 [![crates.io](https://img.shields.io/crates/v/corrmatch.svg)](https://crates.io/crates/corrmatch)
 [![docs.rs](https://img.shields.io/docsrs/corrmatch)](https://docs.rs/corrmatch)
-[![license](https://img.shields.io/crates/l/corrmatch.svg)](LICENSE)
-[![MSRV](https://img.shields.io/badge/MSRV-1.91-blue.svg)](https://blog.rust-lang.org/2025/10/30/Rust-1.91.0/)
+[![PyPI](https://img.shields.io/pypi/v/corrmatch.svg)](https://pypi.org/project/corrmatch/)
 
-CorrMatch is a CPU-first template matching library for grayscale images. It
-implements a coarse-to-fine pyramid search with optional rotation and two
-metrics: ZNCC and SSD. The focus is deterministic, reproducible matching with
-minimal dependencies.
+Finds a grayscale template in an image: position, and optionally rotation and
+scale, to a fraction of a pixel. Written in Rust, with packages for Python and
+the browser.
 
-## Install
+![Five brackets of different rotation and size, each found and outlined](https://github.com/VitalyVorobyev/corrmatch-rs/raw/main/book/images/matches.png)
+
+- **Reproducible.** Results are identical to the last bit for any number of
+  threads and any CPU vector extension.
+- **Fast on a CPU.** A 128×128 template is found in a 1.3-megapixel image in
+  about 1 ms, and at any rotation in a 640×480 image in about 6 ms
+  ([details](#speed)).
+- **Few moving parts.** No GPU, no OpenCV, no `unsafe` code, and one required
+  dependency (`thiserror`).
+
+## Quick start
+
 ```toml
 [dependencies]
-corrmatch = "0.2"
+corrmatch = { version = "0.3", features = ["rayon", "simd"] }
 ```
 
-## Quickstart (library)
 ```rust
 use corrmatch::{
-    CompileConfig, MatchConfig, Matcher, RotationMode, Template, ImageView,
+    CompileConfig, CorrMatchResult, ImageView, MatchConfig, Matcher, RotationSearch, Template,
 };
 
-# fn run(image: &[u8], width: usize, height: usize, tpl: Vec<u8>, tw: usize, th: usize)
-#     -> corrmatch::CorrMatchResult<corrmatch::Match> {
-let template = Template::new(tpl, tw, th)?;
-let compiled = template.compile(CompileConfig::default())?;
-let matcher = Matcher::new(compiled).with_config(MatchConfig {
-    rotation: RotationMode::Enabled,
-    ..MatchConfig::default()
-});
-let image_view = ImageView::from_slice(image, width, height)?;
-matcher.match_image(image_view)
-# }
-```
+/// Prints every place where `template` appears in `image`, at any rotation.
+fn find(image: ImageView<'_, u8>, template: ImageView<'_, u8>) -> CorrMatchResult<()> {
+    // Prepare the template once, then reuse the matcher for every image.
+    let poses = CompileConfig::default().with_rotation(RotationSearch::default());
+    let compiled = Template::from_view(template)?.compile(&poses)?;
+    let matcher = Matcher::new(compiled, MatchConfig::default().with_min_score(0.8))?;
 
-### Match results (`match_image` vs `match_image_topk`)
-
-- `Matcher::match_image(image)` returns the single best `Match`.
-- `Matcher::match_image_topk(image, k)` returns up to `k` matches **sorted best-first** by `score`.
-
-`Match` fields:
-- `x`, `y`: top-left placement coordinates in the original image (level 0). These are `f32` because the final refinement can be subpixel.
-- `angle_deg`: rotation angle in degrees (**clockwise**, with image coordinates x→ right, y↓ down). When rotation is disabled this is `0.0`.
-- `score`: ZNCC is roughly `[-1, 1]` (higher is better). SSD is reported as negative SSE (higher is better).
-
-To retrieve multiple results:
-```rust
-# use corrmatch::{CompileConfig, MatchConfig, Matcher, RotationMode, Template, ImageView};
-# fn run(image: &[u8], width: usize, height: usize, tpl: Vec<u8>, tw: usize, th: usize)
-#     -> corrmatch::CorrMatchResult<Vec<corrmatch::Match>> {
-let template = Template::new(tpl, tw, th)?;
-let compiled = template.compile(CompileConfig::default())?;
-let matcher = Matcher::new(compiled).with_config(MatchConfig {
-    rotation: RotationMode::Enabled,
-    ..MatchConfig::default()
-});
-let image_view = ImageView::from_slice(image, width, height)?;
-let matches = matcher.match_image_topk(image_view, 5)?;
-for (i, m) in matches.iter().enumerate() {
-    println!("{i}: x={}, y={}, angle_deg={}, score={}", m.x, m.y, m.angle_deg, m.score);
+    for found in matcher.top_matches(image, 10)? {
+        println!(
+            "centre ({:.2}, {:.2}), {:.1}°, score {:.3}",
+            found.center_x, found.center_y, found.angle_deg, found.score
+        );
+    }
+    Ok(())
 }
-Ok(matches)
-# }
 ```
 
-If you do not need rotation support, compile a lighter template:
-```rust
-# use corrmatch::{CompileConfigNoRot, CompiledTemplate, CorrMatchResult, Template};
-# fn compile_no_rot(tpl: Vec<u8>, w: usize, h: usize) -> CorrMatchResult<CompiledTemplate> {
-let template = Template::new(tpl, w, h)?;
-CompiledTemplate::compile_unrotated(&template, CompileConfigNoRot::default())
-# }
-```
+An `ImageView` borrows any row-major buffer:
+`ImageView::from_slice(&pixels, width, height)`, or `ImageView::new` with a
+stride. Pixels are `u8`, `u16` or `f32`.
 
-## JavaScript / WebAssembly (`@vitavision/corrmatch`)
-The `corrmatch-wasm` crate is published to npm for in-browser matching.
+**Python** (`pip install corrmatch`, [guide](https://github.com/VitalyVorobyev/corrmatch-rs/blob/main/crates/corrmatch-py/README.md)):
 
-```bash
-npm install @vitavision/corrmatch
-```
-
-API, coordinate convention and configuration notes (including the pyramid depth
-for small templates) are in `crates/corrmatch-wasm/README.md`. Build and check
-it locally with:
-
-```bash
-wasm-pack build crates/corrmatch-wasm --target web --release
-node scripts/smoke-npm.mjs
-cargo xtask emit-schemas --check
-```
-
-## CLI (corrmatch-cli)
-The workspace includes a JSON-driven CLI.
-
-- Build: `cargo build -p corrmatch-cli`
-- Run: `cargo run -p corrmatch-cli -- --config config.json`
-- Print schema: `cargo run -p corrmatch-cli -- --print-schema`
-- Print example: `cargo run -p corrmatch-cli -- --print-example`
-
-The schema lives at `crates/corrmatch-cli/config.schema.json`, and an example
-config is at `crates/corrmatch-cli/config.example.json`.
-
-## Concepts
-- `Template`: owned template pixels (contiguous grayscale).
-- `CompiledTemplate`: precomputed template pyramid plus optional angle banks.
-- `Matcher`: runs coarse-to-fine search using `MatchConfig`.
-- `Metric`: `Zncc` or `Ssd`.
-- `RotationMode`: `Disabled` (fast path) or `Enabled` (masked rotation search).
-- Coordinates: results are top-left placement coordinates at level 0.
-
-## Configuration
-- `CompileConfig` controls template pyramid depth and rotation grid. When
-  rotation is disabled, only `max_levels` is used.
-- `MatchConfig` controls the search strategy (beam width, ROI size, NMS radius,
-  and angle neighborhood). For SSD, `min_var_i` is ignored.
-
-## Feature flags
-- `rayon`: parallel search execution.
-- `simd`: SIMD-accelerated kernels (currently: unmasked translation-only path).
-- `image-io`: file I/O helpers via the `image` crate.
-- `serde`: `Serialize`/`Deserialize` for the config and result types.
-- `schemars`: `JsonSchema` for the same types (implies `serde`).
-
-## Python bindings (corrmatch-py)
-The workspace includes PyO3 bindings in `corrmatch-py`.
-
-- Build locally: `cd crates/corrmatch-py && maturin develop --release`
-- Run tests: `python -m pytest crates/corrmatch-py/python/tests`
-
-Python API notes:
-- `Matcher.match_image(image)` returns a `corrmatch.Match` with fields `x`, `y`, `angle_deg`, `score`.
-- `Matcher.match_topk(image, k)` returns a Python `list[corrmatch.Match]` sorted best-first by `score`.
-- Angle convention matches Rust: positive angles are **clockwise**.
-
-Example (match + visualize):
 ```python
-import numpy as np
-from PIL import Image
-
 import corrmatch
-import corrmatch.viz as viz
+from corrmatch import CompileConfig, RotationSearch
 
-image = np.asarray(Image.open("synthetic_cases/rotation_fine_22_5deg/image.png").convert("L"), dtype=np.uint8)
-template = np.asarray(Image.open("synthetic_cases/rotation_fine_22_5deg/template.png").convert("L"), dtype=np.uint8)
-
-compile_cfg = corrmatch.CompileConfig(max_levels=4, coarse_step_deg=30.0, min_step_deg=7.5)
-match_cfg = corrmatch.MatchConfig(rotation="enabled", metric="zncc")
-
-tpl = corrmatch.Template(template)
-compiled = tpl.compile(compile_cfg)
-matcher = compiled.matcher(match_cfg)
-
-best = matcher.match_image(image)
-top = matcher.match_topk(image, k=3)  # sorted best-first
-
-viz.show_matches(image, template, top, compile_cfg=compile_cfg, match_cfg=match_cfg)
-print("best:", best.x, best.y, best.angle_deg, best.score)
+found = corrmatch.match_template(image, template, CompileConfig(rotation=RotationSearch()))
 ```
 
-## Low-level API
-Advanced hooks live in `corrmatch::lowlevel`, including template plans, kernel
-traits, scan helpers, and rotation utilities. These are intended for custom
-pipelines and experimentation.
+**JavaScript** (`npm install @vitavision/corrmatch`, [guide](https://github.com/VitalyVorobyev/corrmatch-rs/blob/main/crates/corrmatch-wasm/README.md))
+and a **command line tool** (`cargo install corrmatch-cli`,
+[guide](https://github.com/VitalyVorobyev/corrmatch-rs/blob/main/crates/corrmatch-cli/README.md))
+use the same configuration.
 
-## Image I/O (feature `image-io`)
+## When to use it
+
+Use it to locate rigid, flat objects whose appearance is known: parts on a
+fixture, printed marks, regions of a document or a screen.
+
+Look elsewhere if
+
+- the view changes in perspective, or the object deforms: use feature matching;
+- the scale varies by more than a factor of 2 in either direction;
+- a large part of the object may be hidden or outside the image. The whole
+  template must lie inside the image, and every pixel counts towards the score;
+- the template has little structure, or is smaller than about 32 pixels.
+
+## Choosing what to search
+
+`CompileConfig` selects the poses. Each addition multiplies the work, so search
+only what can occur:
+
 ```rust
-# #[cfg(feature = "image-io")]
-# {
-use corrmatch::io::load_gray_image;
-let template = load_gray_image("template.png")?;
-# }
+use corrmatch::{CompileConfig, RotationSearch, ScaleSearch};
+
+// Position only.
+let config = CompileConfig::default();
+// Any rotation.
+let config = config.with_rotation(RotationSearch::default());
+// Up to 10° either way, and 5 % smaller to 5 % larger.
+let config = config
+    .with_rotation(RotationSearch::between(-10.0, 10.0))
+    .with_scale(ScaleSearch::between(0.95, 1.05));
 ```
 
-## Benchmarks and tests
-- `cargo test`
-- `cargo test --features rayon`
-- `cargo bench`
+`MatchConfig` holds what can change from one search to the next. The fields that
+matter most:
 
-## Validation and performance tracking
-- Synthetic validation suite (ground truth cases): `docs/VALIDATION.md`
-- Criterion benchmarks and latest numbers: `performance.md`
-- Release checklist (crates.io + PyPI): `docs/RELEASE_CHECKLIST.md`
+| Field | Default | Purpose |
+|---|---|---|
+| `min_score` | none | Drops weak matches. Without it you always get the best place, even if the object is absent |
+| `region` | whole image | Searches a rectangle only |
+| `angles` | all compiled | Narrows the rotation range |
+| `parallel` | `false` | Uses all cores (feature `rayon`) |
+| `metric` | `Zncc` | `Ssd` if brightness and contrast are fixed and should matter |
+| `min_distance` | ¼ of the shorter side | Matches closer than this are one object |
+| `beam_width` | 8 | Raise it if a clear match is missed; the search takes longer |
 
-## Synthetic case examples
+**Conventions.** Pixel centres have integer coordinates, x points right and y
+down. Positive angles turn clockwise on screen, about the template centre.
+ZNCC scores lie in [-1, 1]. SSD scores are the negative mean squared difference,
+so 0 is perfect. Higher is always better.
 
-This repo includes ground-truth synthetic cases in `synthetic_cases/`.
+## How it works
 
-Note: the per-case `cli_config.json` uses relative paths like `image.png`, so run
-the CLI from inside the case directory (or use the Python helper below).
+![Pipeline: compile, coarse scan, select, refine per level, localize](https://github.com/VitalyVorobyev/corrmatch-rs/raw/main/book/images/pipeline.svg)
 
-Quick visual impressions (templates + saved overlays in `book/images/`):
+Image and template are halved repeatedly. The smallest copies are searched
+exhaustively, and the best candidates are followed back to full resolution.
+[Design](https://github.com/VitalyVorobyev/corrmatch-rs/blob/main/docs/DESIGN.md) explains
+the choices that decide whether this finds the object.
 
-| Case | Template | Detection overlay |
-| --- | --- | --- |
-| `blur_sigma_1_5` | <img src="synthetic_cases/blur_sigma_1_5/template.png" width="140" /> | <img src="book/images/blur_sigma_1_5.png" width="520" /> |
-| `rotation_fine_22_5deg` | <img src="synthetic_cases/rotation_fine_22_5deg/template.png" width="140" /> | <img src="book/images/rotation_fine_22_5deg.png" width="520" /> |
-| `distractors_topk` | <img src="synthetic_cases/distractors_topk/template.png" width="140" /> | <img src="book/images/distractors_topk.png" width="520" /> |
+## Accuracy
 
-### `blur_sigma_1_5` (translation-only, blurred)
-- CLI:
-  - `(cd synthetic_cases/blur_sigma_1_5 && cargo run --manifest-path ../../Cargo.toml -p corrmatch-cli -- --config cli_config.json)`
-- Visualize (requires `corrmatch-py` installed):
-  - `./tools/viz_case.sh blur_sigma_1_5 1`
+Default settings on synthetic images with noise, from
+[`tests/success_rate.rs`](https://github.com/VitalyVorobyev/corrmatch-rs/blob/main/crates/corrmatch/tests/success_rate.rs).
+Templates measure 32×32 to 160×24 pixels.
 
-### `rotation_fine_22_5deg` (rotation enabled)
-- CLI:
-  - `(cd synthetic_cases/rotation_fine_22_5deg && cargo run --manifest-path ../../Cargo.toml -p corrmatch-cli -- --config cli_config.json)`
-- Visualize:
-  - `./tools/viz_case.sh rotation_fine_22_5deg 1`
+| Search | Found | Largest error |
+|---|---|---|
+| Position | 720 of 720 | 0.33 px |
+| Position and rotation | 128 of 128 | 0.31 px, 0.69° |
+| Position, rotation and scale | 40 of 40 | 0.17 px, 0.22°, 0.7 % |
 
-### `distractors_topk` (multiple candidates)
-- CLI:
-  - `(cd synthetic_cases/distractors_topk && cargo run --manifest-path ../../Cargo.toml -p corrmatch-cli -- --config cli_config.json)`
-- Visualize top-4 overlays:
-  - `./tools/viz_case.sh distractors_topk 4`
+The median position error is 0.004 px. The largest errors come from the sub-pixel
+fit, which an uneven background next to the object can pull to one side.
+[Validation](https://github.com/VitalyVorobyev/corrmatch-rs/blob/main/docs/VALIDATION.md)
+describes these tests and the file-based cases.
 
-## Status
-Core matcher types, the JSON-driven CLI, and Python bindings are implemented.
-See `ROADMAP.md` for upcoming milestones.
+## Speed
+
+One core of an Apple M4 Pro, features `rayon` and `simd`:
+
+| Search | Image | 32×32 | 64×64 | 128×128 | 128×128, all cores |
+|---|---|---|---|---|---|
+| Position | 1280×1024 | 5.8 ms | 1.8 ms | 1.2 ms | 0.5 ms |
+| Position and any rotation | 640×480 | 60 ms | 15 ms | 6.1 ms | 1.9 ms |
+
+Small templates take *longer*, because they cannot be halved as often. See
+[performance](https://github.com/VitalyVorobyev/corrmatch-rs/blob/main/docs/PERFORMANCE.md)
+for the method and a comparison with 0.2.
+
+## Features
+
+None is enabled by default.
+
+| Feature | Adds |
+|---|---|
+| `rayon` | `MatchConfig::parallel` |
+| `simd` | Code for newer vector extensions, picked at run time. Mainly for x86-64 |
+| `image-io` | Loading files through the `image` crate |
+| `serde`, `schemars` | Serialization and JSON Schema for configurations and results |
+| `tracing` | Spans for each search stage |
+
+The minimum supported Rust version is 1.91.
+
+## More
+
+- [Changelog](https://github.com/VitalyVorobyev/corrmatch-rs/blob/main/CHANGELOG.md),
+  with a guide for moving from 0.2 to 0.3
+- [Roadmap](https://github.com/VitalyVorobyev/corrmatch-rs/blob/main/ROADMAP.md)
+- `corrmatch::lowlevel`: masked scoring and rotation for custom pipelines
+
+Licensed under either [Apache-2.0](https://github.com/VitalyVorobyev/corrmatch-rs/blob/main/LICENSE-APACHE)
+or [MIT](https://github.com/VitalyVorobyev/corrmatch-rs/blob/main/LICENSE-MIT), at your option.

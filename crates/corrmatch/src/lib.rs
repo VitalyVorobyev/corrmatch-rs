@@ -1,80 +1,111 @@
-//! CorrMatch is a CPU-first template matching library for grayscale images.
+//! Finds a grayscale template in an image: position, and optionally rotation and
+//! scale, to a fraction of a pixel.
 //!
-//! It provides a coarse-to-fine matcher with optional rotation search and
-//! two metrics: ZNCC and SSD. The primary entry points are `Template`,
-//! `CompiledTemplate`, and `Matcher`.
+//! The search runs from coarse to fine on an image pyramid and scores candidates
+//! with ZNCC or SSD. It needs no GPU and no system libraries, and its results
+//! are reproducible to the last bit.
 //!
-//! # Quick start
-//! ```no_run
-//! use corrmatch::{
-//!     CompileConfig, MatchConfig, Matcher, RotationMode, Template, ImageView,
-//! };
+//! ```
+//! use corrmatch::{CompileConfig, ImageView, MatchConfig, Matcher, RotationSearch, Template};
 //!
-//! # fn run(image: &[u8], width: usize, height: usize, tpl: Vec<u8>, tw: usize, th: usize)
-//! #     -> corrmatch::CorrMatchResult<corrmatch::Match> {
-//! let template = Template::new(tpl, tw, th)?;
-//! let compiled = template.compile(CompileConfig::default())?;
-//! let mut cfg = MatchConfig::default();
-//! cfg.rotation = RotationMode::Enabled;
-//! let matcher = Matcher::new(compiled).with_config(cfg);
-//! let image_view = ImageView::from_slice(image, width, height)?;
-//! matcher.match_image(image_view)
+//! # fn main() -> corrmatch::CorrMatchResult<()> {
+//! # let (width, height) = (160, 120);
+//! # let pixels: Vec<u8> = (0..width * height)
+//! #     .map(|i| {
+//! #         let (x, y) = ((i % width) as f32, (i / width) as f32);
+//! #         let blob = |cx: f32, cy: f32, r: f32| (-((x - cx).powi(2) + (y - cy).powi(2)) / (r * r)).exp();
+//! #         (40.0 + 150.0 * blob(70.0, 50.0, 9.0) + 90.0 * blob(88.0, 58.0, 6.0) + 70.0 * blob(64.0, 68.0, 5.0)) as u8
+//! #     })
+//! #     .collect();
+//! // Any row-major buffer of u8, u16 or f32 pixels will do.
+//! let image = ImageView::from_slice(&pixels, width, height)?;
+//!
+//! // Prepare the template once; reuse it for every image.
+//! let template = Template::from_view(image.roi(48, 30, 56, 52)?)?;
+//! let compiled = template.compile(&CompileConfig::default().with_rotation(RotationSearch::default()))?;
+//! let matcher = Matcher::new(compiled, MatchConfig::default().with_min_score(0.8))?;
+//!
+//! let found = matcher.best_match(image)?.expect("the template is in the image");
+//! assert!((found.x - 48.0).abs() < 0.1 && (found.y - 30.0).abs() < 0.1);
+//! assert!(found.angle_deg.abs() < 0.5);
+//! assert!(found.score > 0.99);
+//! # Ok(())
 //! # }
 //! ```
 //!
-//! # Concepts
-//! - `Template`: owned template pixels.
-//! - `CompiledTemplate`: precomputed template pyramid and (optionally) angle banks.
-//! - `Matcher`: runs the coarse-to-fine search and returns the best match.
-//! - `CompiledTemplate::compile_unrotated`: lightweight assets for translation-only matching.
+//! # Overview
+//! - [`Template`] owns the pixels to look for.
+//! - [`CompileConfig`] selects the poses to search: position only by default,
+//!   plus [`RotationSearch`] and [`ScaleSearch`].
+//! - [`CompiledTemplate`] holds the template rendered for each pyramid level and
+//!   pose. Share it between matchers and threads through an `Arc`.
+//! - [`MatchConfig`] holds everything that may change per search: metric, score
+//!   threshold, image region, threading.
+//! - [`Matcher`] finds the [best match](Matcher::best_match) or
+//!   [several](Matcher::top_matches).
 //!
-//! # Data model
-//! - Images and templates are grayscale `u8` buffers in row-major order.
-//! - `ImageView` supports explicit row stride; results report top-left coordinates at level 0.
-//! - Scores: ZNCC in roughly `[-1, 1]`, SSD reported as negative SSE (higher is better).
+//! # Conventions
+//! - Pixel centres have integer coordinates. A [`Match`] reports the template
+//!   centre and the top-left corner the template would have without rotation.
+//! - Positive angles turn +x towards +y, which is clockwise on screen.
+//! - Higher scores are better: see [`Metric`].
+//! - The whole template must lie inside the image to be found.
 //!
 //! # Determinism
-//! Matching is deterministic; enabling `rayon` via `MatchConfig.parallel` keeps results stable.
+//! `u8` and `u16` sums are exact integers, and `f32` sums are always added in
+//! the same order. The number of threads and the CPU's vector extensions
+//! therefore do not affect the results.
 //!
 //! # Feature flags
-//! - `rayon`: parallel search execution.
-//! - `simd`: SIMD-accelerated kernels (currently: unmasked translation-only path).
-//! - `image-io`: file I/O helpers via the `image` crate.
-//! - `serde`: `Serialize`/`Deserialize` for the config and result types.
-//! - `schemars`: `JsonSchema` for the same types (implies `serde`).
+//! None is enabled by default.
+//! - `rayon`: enables [`MatchConfig::parallel`].
+//! - `simd`: picks code compiled for the CPU's vector extensions at run time.
+//!   Useful on x86-64, whose baseline has only SSE2.
+//! - `image-io`: file loading and conversions in the `io` module, using the
+//!   `image` crate.
+//! - `serde`: `Serialize` and `Deserialize` for configurations and results.
+//! - `schemars`: `JsonSchema` for the same types; implies `serde`.
+//! - `tracing`: spans and events for each search stage.
 //!
-//! # Low-level API
-//! Advanced building blocks are available under `corrmatch::lowlevel`.
-//!
-//! # CLI
-//! A JSON-driven CLI lives in the `corrmatch-cli` workspace crate.
+//! [`lowlevel`] offers masked scoring and scanning for custom pipelines.
+
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 
 // Macros must be defined before modules that use them
 #[macro_use]
 mod trace;
 
 mod bank;
-mod candidate;
+mod config;
 mod image;
 mod kernel;
 pub mod lowlevel;
-mod refine;
+mod pixel;
 mod search;
 mod template;
 mod util;
 
-pub use bank::{CompileConfig, CompileConfigNoRot, CompiledTemplate};
-pub use image::pyramid::ImagePyramid;
+pub use bank::CompiledTemplate;
+pub use config::{AngleRange, CompileConfig, MatchConfig, Region, RotationSearch, ScaleSearch};
 pub use image::{ImageView, OwnedImage};
+pub use kernel::Metric;
+pub use pixel::Pixel;
+pub use search::{Match, Matcher};
 pub use template::Template;
 pub use util::{CorrMatchError, CorrMatchResult};
-
-pub use search::{Match, MatchConfig, Matcher, Metric, RotationMode};
 
 /// Image I/O helpers available when the `image-io` feature is enabled.
 #[cfg(feature = "image-io")]
 pub mod io {
     pub use crate::image::io::{
-        load_gray_image, owned_from_dynamic_image, owned_from_gray_image, view_from_gray_image,
+        load_gray16_image, load_gray_image, owned_from_dynamic_image, owned_from_gray_image,
+        view_from_gray_image,
     };
 }
+
+// Compiles the examples in the README.
+#[cfg(doctest)]
+#[doc = include_str!("../../../README.md")]
+struct Readme;

@@ -1,21 +1,24 @@
 [build-system]
-requires = ["maturin>=1.4,<2.0"]
+requires = ["maturin>=1.9.4,<2.0"]
 build-backend = "maturin"
 
 [project]
 name = "corrmatch"
-version = "0.2.6"
+version = "0.3.0"
 description = "CPU-first template matching library for grayscale images"
 readme = "README.md"
-license = { text = "MIT OR Apache-2.0" }
+license = "MIT OR Apache-2.0"
 authors = [{ name = "Vitaly Vorobyev" }]
 requires-python = ">=3.10"
+dependencies = ["numpy>=1.23"]
 classifiers = [
     "Programming Language :: Python",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Programming Language :: Rust",
     "Operating System :: OS Independent",
     "Topic :: Scientific/Engineering :: Image Recognition",
@@ -28,7 +31,7 @@ keywords = ["template-matching", "image-processing", "computer-vision", "zncc", 
 [project.urls]
 Homepage = "https://github.com/VitalyVorobyev/corrmatch-rs"
 Repository = "https://github.com/VitalyVorobyev/corrmatch-rs"
-Documentation = "https://docs.rs/corrmatch"
+Documentation = "https://github.com/VitalyVorobyev/corrmatch-rs/tree/main/crates/corrmatch-py"
 "Bug Tracker" = "https://github.com/VitalyVorobyev/corrmatch-rs/issues"
 Changelog = "https://github.com/VitalyVorobyev/corrmatch-rs/blob/main/CHANGELOG.md"
 
@@ -50,11 +53,3 @@ strict = true
 [[tool.mypy.overrides]]
 module = ["matplotlib", "matplotlib.*", "PIL", "PIL.*"]
 ignore_missing_imports = true
-
-# corrmatch.viz is an optional visualization helper. Its numpy signatures
-# use the loose `np.ndarray` form that stricter numpy stubs (notably on
-# Python 3.10) flag under --strict. The core corrmatch.* modules remain
-# fully strict-typed; viz-only type looseness is not worth the churn.
-[[tool.mypy.overrides]]
-module = ["corrmatch.viz"]
-disable_error_code = ["type-arg", "no-untyped-call", "no-any-return"]

@@ -1,63 +1,35 @@
-# Synthetic validation
+# Validation
 
-CorrMatch ships a synthetic validation suite under `synthetic_cases/` plus an
-integration test runner (`crates/corrmatch/tests/synthetic_validation.rs`).
-The goal is to validate end-to-end correctness (coarse search + refinement)
-against known ground truth.
+Three layers of tests check the results. All run in CI.
 
-## How to run
+**Kernels** (`crates/corrmatch/src/kernel/tests.rs`). Every score is compared with
+a direct evaluation of its formula, over random sizes, strides and masks. `u8` and
+`u16` scores must be equal to the last bit.
 
-```bash
-cargo test -p corrmatch --test synthetic_validation --all-features -- --nocapture
-```
+**Success rate** (`crates/corrmatch/tests/success_rate.rs`). Templates are cut
+from, or rendered into, synthetic scenes of four kinds (white noise, fine texture,
+natural-looking structure, parts on a background) with added noise, and searched
+with default settings.
 
-Notes:
-- Requires feature `image-io` (enabled by `--all-features`) to load PNGs.
-- The test reads `synthetic_cases/manifest.json` and validates all listed cases.
+| Search | Found | 0.2.6 | Limits | Largest error |
+|---|---|---|---|---|
+| Position | 720 of 720 | 708 | 1 px | 0.33 px |
+| Position and rotation | 128 of 128 | 120 | 1 px, 1° | 0.31 px, 0.69° |
+| Position, rotation and scale | 40 of 40 | not available | | 0.17 px, 0.22°, 0.0072 |
 
-## Acceptance criteria (current)
+The median error of the position search is 0.004 px.
 
-- Position tolerance: ±3 px
-- Angle tolerance: ±2°
-- For ZNCC: minimum score threshold 0.80 (0.77 for `occluded_25pct`)
-- For SSD: score is negative SSE (higher is better); acceptance is based on
-  position/angle tolerances.
-
-## Latest recorded run (2026-01-31)
-
-Environment:
-- OS: Darwin 25.2.0 (arm64)
-- CPU: Apple M4 Pro
-- Rust: rustc 1.91.0, cargo 1.91.0
-- Python: 3.14.2
-
-Command:
+**File cases** (`crates/corrmatch/tests/synthetic_validation.rs` and
+`crates/corrmatch-py/python/tests/test_synthetic.py`). The 15 cases in
+`synthetic_cases/` cover blur, noise, lighting, occlusion, borders, similar
+objects, and an absent object. Positions must be within 0.25 px and angles within
+0.25°; the largest errors are 0.12 px and 0.11°. Scores must reach 0.85, or 0.77
+with a quarter of the template hidden. `tools/synth_cases` generates the files.
 
 ```bash
-cargo test -p corrmatch --test synthetic_validation --all-features -- --nocapture
+cargo test -p corrmatch --all-features --test success_rate -- --nocapture
+cargo test -p corrmatch --all-features --test synthetic_validation -- --nocapture
 ```
 
-Result:
-
-```text
-Passed: 15/15
-Failed: 0/15
-```
-
-Cases (all PASS):
-- clean_translation
-- clean_translation_large
-- rotation_coarse_30deg
-- rotation_fine_22_5deg
-- rotation_wrap_172_5deg
-- noise_gaussian
-- blur_sigma_1_5
-- illumination_shift
-- occluded_25pct
-- distractors_topk
-- near_border
-- negative_no_match
-- pyramid_stress
-- pyramid_stress_single_level
-- rotation_fine_single_level
-
+All scenes are synthetic. They do not show how the matcher copes with real optics,
+perspective or changing surfaces.

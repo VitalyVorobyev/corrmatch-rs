@@ -11,54 +11,76 @@ pub type CorrMatchResult<T> = std::result::Result<T, CorrMatchError>;
 pub enum CorrMatchError {
     /// The provided dimensions are invalid (must be non-zero).
     #[error("invalid dimensions: width={width} height={height}")]
-    InvalidDimensions { width: usize, height: usize },
+    InvalidDimensions {
+        /// Requested width.
+        width: usize,
+        /// Requested height.
+        height: usize,
+    },
     /// The provided stride is smaller than the image width.
     #[error("invalid stride: width={width} stride={stride}")]
-    InvalidStride { width: usize, stride: usize },
+    InvalidStride {
+        /// Image width.
+        width: usize,
+        /// Requested stride.
+        stride: usize,
+    },
     /// The backing buffer is too small for the requested view.
     #[error("buffer too small: needed={needed} got={got}")]
-    BufferTooSmall { needed: usize, got: usize },
+    BufferTooSmall {
+        /// Elements required by the dimensions.
+        needed: usize,
+        /// Elements in the buffer.
+        got: usize,
+    },
+    /// The buffer holds more elements than the dimensions call for.
+    #[error("buffer too large: needed={needed} got={got}")]
+    BufferTooLarge {
+        /// Elements required by the dimensions.
+        needed: usize,
+        /// Elements in the buffer.
+        got: usize,
+    },
+    /// An `f32` image or template contains NaN or infinity.
+    #[error("image or template contains a NaN or infinite pixel")]
+    NonFinitePixel,
     /// The requested ROI lies outside the image bounds.
     #[error(
         "roi out of bounds: x={x} y={y} width={width} height={height} img_width={img_width} img_height={img_height}"
     )]
     RoiOutOfBounds {
+        /// Left column.
         x: usize,
+        /// Top row.
         y: usize,
+        /// Region width.
         width: usize,
+        /// Region height.
         height: usize,
+        /// Image width.
         img_width: usize,
+        /// Image height.
         img_height: usize,
     },
     /// The template is degenerate and cannot be normalized.
     #[error("degenerate template: {reason}")]
-    DegenerateTemplate { reason: &'static str },
-    /// The requested angle grid parameters are invalid.
-    #[error("invalid angle grid: {reason}")]
-    InvalidAngleGrid { reason: &'static str },
-    /// The requested index is out of bounds for a collection.
-    #[error("index out of bounds: {context} index={index} len={len}")]
-    IndexOutOfBounds {
-        index: usize,
-        len: usize,
-        context: &'static str,
+    DegenerateTemplate {
+        /// What is wrong with it.
+        reason: &'static str,
     },
-    /// The search did not produce any valid candidates.
-    #[error("no candidates: {reason}")]
-    NoCandidates { reason: &'static str },
-    /// The requested metric is not supported yet.
-    #[error("unsupported metric: {metric}")]
-    UnsupportedMetric { metric: &'static str },
-    /// Rotation assets are unavailable for the requested operation.
-    #[error("rotation unavailable: {reason}")]
-    RotationUnavailable { reason: &'static str },
     /// Image I/O failed.
     #[error("image io error: {reason}")]
-    ImageIo { reason: String },
+    ImageIo {
+        /// Message of the underlying error.
+        reason: String,
+    },
     /// Parallel execution requested but rayon feature is not enabled.
     #[error("parallel execution requested but rayon feature is not enabled")]
     ParallelUnavailable,
     /// Invalid configuration parameter.
     #[error("invalid config: {reason}")]
-    InvalidConfig { reason: &'static str },
+    InvalidConfig {
+        /// Which rule was violated.
+        reason: &'static str,
+    },
 }

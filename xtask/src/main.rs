@@ -1,11 +1,10 @@
-//! Workspace task runner. `emit-schemas` writes the JSON Schema of the
-//! WebAssembly match request into `schemas/`; the schema ships inside the npm
-//! package so a schema-driven form can edit the config. With `--check` it
-//! verifies that the committed file matches the current source (CI).
+//! Workspace task runner. `emit-schemas` writes the JSON Schemas of the
+//! WebAssembly match request and of the command line's configuration. With
+//! `--check` it verifies that the committed files match the current source (CI).
 
+use corrmatch_cli::Config;
 use corrmatch_wasm::request::{
-    MatchRequestConfig, MAX_ANGLE_HALF_RANGE_STEPS, MAX_ANGLE_STEP_DEG, MAX_BEAM_WIDTH,
-    MAX_PER_ANGLE_TOPK, MAX_TOP_K, MIN_ANGLE_STEP_DEG,
+    MatchRequestConfig, MAX_BEAM_WIDTH, MAX_TOP_K, MIN_ANGLE_STEP_DEG, MIN_SCALE_STEP,
 };
 use schemars::schema_for;
 use serde_json::{json, Value};
@@ -34,36 +33,37 @@ fn main() -> ExitCode {
 }
 
 fn emit(check: bool) -> Result<(), String> {
-    // CARGO_MANIFEST_DIR points at xtask/, so its parent is the workspace root.
-    let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../schemas/match_request_config.json");
-    let mut text = serde_json::to_string_pretty(&request_schema())
-        .map_err(|e| format!("rendering schema: {e}"))?;
-    text.push('\n');
+    let mut request = to_value(&schema_for!(MatchRequestConfig));
+    add_wasm_limits(&mut request);
+    let config = to_value(&schema_for!(Config));
 
-    if !check {
-        std::fs::write(&path, text).map_err(|e| format!("writing {}: {e}", path.display()))?;
-        println!("wrote schemas/match_request_config.json");
-        return Ok(());
-    }
-    match std::fs::read_to_string(&path) {
-        Ok(on_disk) if on_disk == text => {
-            println!("schema up to date");
-            Ok(())
+    // CARGO_MANIFEST_DIR points at xtask/, so its parent is the workspace root.
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    for (name, mut schema) in [
+        ("schemas/match_request_config.json", request),
+        ("crates/corrmatch-cli/config.schema.json", config),
+    ] {
+        tidy_schema(&mut schema);
+        let mut text =
+            serde_json::to_string_pretty(&schema).map_err(|e| format!("rendering {name}: {e}"))?;
+        text.push('\n');
+        let path = root.join(name);
+        if !check {
+            std::fs::write(&path, text).map_err(|e| format!("writing {name}: {e}"))?;
+            println!("wrote {name}");
+        } else if std::fs::read_to_string(&path).is_ok_and(|on_disk| on_disk == text) {
+            println!("{name} is up to date");
+        } else {
+            return Err(format!(
+                "schema drift: {name}; run `cargo xtask emit-schemas` and commit the result"
+            ));
         }
-        _ => Err(format!(
-            "schema drift: {}; run `cargo xtask emit-schemas` and commit the result",
-            path.display()
-        )),
     }
+    Ok(())
 }
 
-fn request_schema() -> Value {
-    let mut schema = serde_json::to_value(schema_for!(MatchRequestConfig))
-        .expect("JsonSchema serialization is infallible");
-    add_wasm_limits(&mut schema);
-    tidy_schema(&mut schema);
-    schema
+fn to_value(schema: &schemars::Schema) -> Value {
+    serde_json::to_value(schema).expect("a schema is valid JSON")
 }
 
 /// Adds the limits the browser build enforces on top of the library's types.
@@ -73,46 +73,30 @@ fn add_wasm_limits(schema: &mut Value) {
             .pointer_mut(pointer)
             .and_then(Value::as_object_mut)
             .unwrap_or_else(|| panic!("schema has no object at {pointer}"));
+        if key == "minimum" {
+            node.remove("exclusiveMinimum");
+        }
         node.insert(key.to_string(), value);
     };
     // `f32` limits are widened to `f64` here and shortened again by `tidy_node`.
-    for step in ["coarse_step_deg", "min_step_deg"] {
-        let pointer = format!("/$defs/CompileConfig/properties/{step}");
-        set(&pointer, "minimum", json!(f64::from(MIN_ANGLE_STEP_DEG)));
-        set(&pointer, "maximum", json!(f64::from(MAX_ANGLE_STEP_DEG)));
+    for (field, min) in [
+        (
+            "RotationSearch/properties/coarse_step_deg",
+            MIN_ANGLE_STEP_DEG,
+        ),
+        ("RotationSearch/properties/min_step_deg", MIN_ANGLE_STEP_DEG),
+        ("ScaleSearch/properties/coarse_step", MIN_SCALE_STEP),
+        ("ScaleSearch/properties/min_step", MIN_SCALE_STEP),
+    ] {
+        set(&format!("/$defs/{field}"), "minimum", json!(f64::from(min)));
     }
-    let matching = "/$defs/MatchConfig/properties";
-    set(&format!("{matching}/parallel"), "const", json!(false));
-    set(
-        &format!("{matching}/parallel"),
-        "description",
-        json!("Must be false: the WebAssembly build has no threads."),
-    );
-    set(
-        &format!("{matching}/beam_width"),
-        "maximum",
-        json!(MAX_BEAM_WIDTH),
-    );
-    set(
-        &format!("{matching}/per_angle_topk"),
-        "maximum",
-        json!(MAX_PER_ANGLE_TOPK),
-    );
-    set(
-        &format!("{matching}/angle_half_range_steps"),
-        "maximum",
-        json!(MAX_ANGLE_HALF_RANGE_STEPS),
-    );
+    let parallel = "/$defs/MatchConfig/properties/parallel";
+    set(parallel, "const", json!(false));
+    let description = "Must be false: the WebAssembly build has no threads.";
+    set(parallel, "description", json!(description));
+    let beam_width = "/$defs/MatchConfig/properties/beam_width";
+    set(beam_width, "maximum", json!(MAX_BEAM_WIDTH));
     set("/properties/top_k", "maximum", json!(MAX_TOP_K));
-    for step in ["coarse_step_deg", "min_step_deg"] {
-        // Superseded by the tighter `minimum` above.
-        if let Some(node) = schema
-            .pointer_mut(&format!("/$defs/CompileConfig/properties/{step}"))
-            .and_then(Value::as_object_mut)
-        {
-            node.remove("exclusiveMinimum");
-        }
-    }
 }
 
 /// Make the generated schema readable for form UIs, without touching its

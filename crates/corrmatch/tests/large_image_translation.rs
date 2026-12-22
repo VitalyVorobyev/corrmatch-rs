@@ -4,10 +4,7 @@
 //! megapixel or more swamped the window variance, so that even an exact crop of
 //! the image was not found. The kernels had the same defect per window.
 
-use corrmatch::{
-    CompileConfig, CompileConfigNoRot, CompiledTemplate, ImageView, MatchConfig, Matcher,
-    RotationMode, Template,
-};
+use corrmatch::{CompileConfig, ImageView, MatchConfig, Matcher, RotationSearch, Template};
 
 /// Bilinearly interpolated random grid: texture that survives 2x2 box
 /// downsampling, unlike per-pixel noise.
@@ -54,10 +51,12 @@ fn exact_crop_is_found_in_large_images() {
                 .copied()
                 .collect();
             let template = Template::new(crop, side, side).unwrap();
-            let compiled =
-                CompiledTemplate::compile_unrotated(&template, CompileConfigNoRot::default())
-                    .unwrap();
-            let found = Matcher::new(compiled).match_image(view).unwrap();
+            let compiled = template.compile(&CompileConfig::default()).unwrap();
+            let found = Matcher::new(compiled, MatchConfig::default())
+                .unwrap()
+                .best_match(view)
+                .unwrap()
+                .unwrap();
 
             assert!(
                 (found.x - x0 as f32).abs() < 0.5 && (found.y - y0 as f32).abs() < 0.5,
@@ -96,19 +95,18 @@ fn rotated_template_is_found_with_default_depth() {
             })
             .collect();
         let template = Template::new(crop, side, side).unwrap();
-        let compiled =
-            CompiledTemplate::compile_rotated(&template, CompileConfig::default()).unwrap();
-        let mut cfg = MatchConfig::default();
-        cfg.rotation = RotationMode::Enabled;
-        let found = Matcher::new(compiled)
-            .with_config(cfg)
-            .match_image(view)
+        let compile = CompileConfig::default().with_rotation(RotationSearch::default());
+        let compiled = template.compile(&compile).unwrap();
+        let found = Matcher::new(compiled, MatchConfig::default())
+            .unwrap()
+            .best_match(view)
+            .unwrap()
             .unwrap();
 
         assert!(
-            (found.x + half - cx).abs() < 1.0
-                && (found.y + half - cy).abs() < 1.0
-                && (found.angle_deg - angle).abs() < 2.6,
+            (found.x + half - cx).abs() < 0.2
+                && (found.y + half - cy).abs() < 0.2
+                && (found.angle_deg - angle).abs() < 0.2,
             "{angle} deg: {found:?}"
         );
     }
@@ -118,7 +116,6 @@ fn rotated_template_is_found_with_default_depth() {
 /// scored anywhere from 0.2 to 2.4.
 #[test]
 fn exact_crop_scores_one_on_low_contrast_windows() {
-    // Small image: this is an exhaustive scan and CI runs it in debug builds.
     let (width, height) = (96usize, 96usize);
     let (x0, y0) = (21usize, 17usize);
     let image: Vec<u8> = (0..height)
@@ -137,34 +134,18 @@ fn exact_crop_scores_one_on_low_contrast_windows() {
             .collect();
         let template = Template::new(crop, side, side).unwrap();
 
-        for rotation in [RotationMode::Disabled, RotationMode::Enabled] {
-            let compiled = match rotation {
-                RotationMode::Disabled => {
-                    let mut cfg = CompileConfigNoRot::default();
-                    cfg.max_levels = 1;
-                    CompiledTemplate::compile_unrotated(&template, cfg).unwrap()
-                }
-                _ => {
-                    let mut cfg = CompileConfig::default();
-                    cfg.max_levels = 1;
-                    cfg.coarse_step_deg = 90.0;
-                    cfg.min_step_deg = 90.0;
-                    CompiledTemplate::compile_rotated(&template, cfg).unwrap()
-                }
-            };
-            let mut cfg = MatchConfig::default();
-            cfg.rotation = rotation;
-            cfg.max_image_levels = 1;
-            let found = Matcher::new(compiled)
-                .with_config(cfg)
-                .match_image(view)
+        let rotation = RotationSearch::default();
+        for compile in [
+            CompileConfig::default(),
+            CompileConfig::default().with_rotation(rotation),
+        ] {
+            let compiled = template.compile(&compile).unwrap();
+            let found = Matcher::new(compiled, MatchConfig::default())
+                .unwrap()
+                .best_match(view)
+                .unwrap()
                 .unwrap();
-
-            assert!(
-                (found.score - 1.0).abs() < 1e-2,
-                "side {side} {rotation:?}: score {}",
-                found.score
-            );
+            assert_eq!(found.score, 1.0, "side {side}, {compile:?}");
         }
     }
 }

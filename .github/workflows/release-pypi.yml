@@ -1,7 +1,7 @@
 name: Release to PyPI
 
 # No job runs on a GitHub macOS machine: they are often unavailable for hours. The macOS wheel
-# is cross-built on Linux with zig and checked on a Mac (docs/RELEASE_CHECKLIST.md).
+# is cross-built on Linux with zig and checked on a Mac (docs/RELEASING.md).
 on:
   push:
     tags:

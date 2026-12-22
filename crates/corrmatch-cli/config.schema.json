@@ -1,124 +1,325 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "CorrMatch CLI Config",
+  "title": "Config",
+  "description": "One matching job.",
   "type": "object",
-  "required": ["image_path", "template_path"],
   "properties": {
     "image_path": {
-      "type": "string",
-      "description": "Path to the input image (grayscale or RGB)."
+      "description": "Image to search (PNG or JPEG; converted to 8-bit grayscale).",
+      "type": "string"
     },
     "template_path": {
-      "type": "string",
-      "description": "Path to the template image (grayscale or RGB)."
+      "description": "Template to look for (PNG or JPEG; converted to 8-bit grayscale).",
+      "type": "string"
     },
     "output_path": {
-      "type": "string",
-      "description": "Optional output path for the JSON results."
+      "description": "Where to write the result; standard output if absent.",
+      "type": [
+        "string",
+        "null"
+      ]
     },
-    "topk": {
+    "top_k": {
+      "description": "Largest number of matches to return, best first.",
       "type": "integer",
+      "format": "uint",
       "minimum": 1,
-      "default": 1,
-      "description": "Number of matches to return."
+      "default": 1
     },
     "compile": {
+      "description": "Template preparation and the poses to search.",
+      "$ref": "#/$defs/CompileConfig",
+      "default": {
+        "max_levels": 6,
+        "rotation": null,
+        "scale": null
+      }
+    },
+    "match": {
+      "description": "Search settings.",
+      "$ref": "#/$defs/MatchConfig",
+      "default": {
+        "metric": "zncc",
+        "parallel": false,
+        "min_score": null,
+        "min_variance": 1e-8,
+        "min_distance": null,
+        "region": null,
+        "angles": null,
+        "beam_width": 8,
+        "roi_radius": 4
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "image_path",
+    "template_path"
+  ],
+  "$defs": {
+    "CompileConfig": {
+      "description": "How a template is prepared, and which poses are searched.",
       "type": "object",
-      "description": "Compile-time settings for the template.",
       "properties": {
         "max_levels": {
+          "description": "Upper bound on pyramid levels. Fewer are used if the template would\nbecome smaller than 12 pixels or lose its contrast.",
           "type": "integer",
+          "format": "uint",
           "minimum": 1,
-          "default": 6,
-          "description": "Upper bound on template pyramid levels; the shorter template side stays at least 8 px on the coarsest one."
+          "default": 6
         },
-        "coarse_step_deg": {
-          "type": "number",
-          "default": 10.0,
-          "description": "Rotation step at the coarsest level (ignored when rotation is disabled)."
+        "rotation": {
+          "description": "Rotations to search; `None` for upright templates only.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RotationSearch"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
-        "min_step_deg": {
-          "type": "number",
-          "default": 0.5,
-          "description": "Minimum rotation step across levels (ignored when rotation is disabled)."
-        },
-        "fill_value": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 255,
-          "default": 0,
-          "description": "Fill value used for out-of-bounds rotations."
-        },
-        "precompute_coarsest": {
-          "type": "boolean",
-          "default": true,
-          "description": "Precompute all rotations for the coarsest level."
+        "scale": {
+          "description": "Scales to search; `None` for the original size only.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScaleSearch"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "additionalProperties": false
     },
-    "match": {
+    "RotationSearch": {
+      "description": "Range and resolution of the rotation search.",
       "type": "object",
-      "description": "Runtime matching settings.",
       "properties": {
-        "metric": {
-          "type": "string",
-          "enum": ["zncc", "ssd"],
-          "default": "zncc"
+        "range": {
+          "description": "Angles to search.",
+          "$ref": "#/$defs/AngleRange",
+          "default": {
+            "min_deg": -180.0,
+            "max_deg": 180.0
+          }
         },
-        "rotation": {
-          "type": "string",
-          "enum": ["disabled", "enabled"],
-          "default": "disabled"
-        },
-        "parallel": {
-          "type": "boolean",
-          "default": false,
-          "description": "Enable parallel search (requires the rayon feature)."
-        },
-        "max_image_levels": {
-          "type": "integer",
-          "minimum": 1,
-          "default": 6,
-          "description": "Upper bound on pyramid levels to search; never deeper than the compiled template."
-        },
-        "beam_width": {
-          "type": "integer",
-          "minimum": 1,
-          "default": 8
-        },
-        "per_angle_topk": {
-          "type": "integer",
-          "minimum": 1,
-          "default": 3
-        },
-        "nms_radius": {
-          "type": "integer",
-          "minimum": 0,
-          "default": 6
-        },
-        "roi_radius": {
-          "type": "integer",
-          "minimum": 0,
-          "default": 8
-        },
-        "angle_half_range_steps": {
-          "type": "integer",
-          "minimum": 0,
-          "default": 1
-        },
-        "min_var_i": {
+        "coarse_step_deg": {
+          "description": "Step at the coarsest pyramid level; halved at each finer level.",
           "type": "number",
-          "default": 1e-8,
-          "description": "Minimum image variance for ZNCC (ignored for SSD)."
+          "format": "float",
+          "default": 10.0,
+          "exclusiveMinimum": 0.0,
+          "x-unit": "deg"
         },
-        "min_score": {
+        "min_step_deg": {
+          "description": "Smallest step. The result is interpolated between steps.",
           "type": "number",
-          "default": -1.0e38
+          "format": "float",
+          "default": 0.5,
+          "exclusiveMinimum": 0.0,
+          "x-unit": "deg"
         }
       },
       "additionalProperties": false
+    },
+    "AngleRange": {
+      "description": "Closed interval of angles in degrees.",
+      "type": "object",
+      "properties": {
+        "min_deg": {
+          "description": "First angle.",
+          "type": "number",
+          "format": "float",
+          "x-unit": "deg"
+        },
+        "max_deg": {
+          "description": "Last angle, not less than `min_deg`.",
+          "type": "number",
+          "format": "float",
+          "x-unit": "deg"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "min_deg",
+        "max_deg"
+      ]
+    },
+    "ScaleSearch": {
+      "description": "Range and resolution of the scale search. A scale of 2 finds objects twice\nthe size of the template.",
+      "type": "object",
+      "properties": {
+        "min": {
+          "description": "Smallest scale, at least 0.5.",
+          "type": "number",
+          "format": "float",
+          "minimum": 0.5,
+          "maximum": 2.0,
+          "default": 0.8
+        },
+        "max": {
+          "description": "Largest scale, at most 2.",
+          "type": "number",
+          "format": "float",
+          "minimum": 0.5,
+          "maximum": 2.0,
+          "default": 1.2
+        },
+        "coarse_step": {
+          "description": "Step at the coarsest pyramid level; halved at each finer level.",
+          "type": "number",
+          "format": "float",
+          "default": 0.1,
+          "exclusiveMinimum": 0.0
+        },
+        "min_step": {
+          "description": "Smallest step. The result is interpolated between steps.",
+          "type": "number",
+          "format": "float",
+          "default": 0.01,
+          "exclusiveMinimum": 0.0
+        }
+      },
+      "additionalProperties": false
+    },
+    "MatchConfig": {
+      "description": "How images are searched.",
+      "type": "object",
+      "properties": {
+        "metric": {
+          "description": "Matching metric.",
+          "$ref": "#/$defs/Metric",
+          "default": "zncc"
+        },
+        "parallel": {
+          "description": "Uses all cores. Results are identical either way.\n\nRejected with `CorrMatchError::ParallelUnavailable` unless the `rayon`\nfeature is enabled.",
+          "type": "boolean",
+          "default": false
+        },
+        "min_score": {
+          "description": "Matches scoring below this are dropped. Applied to the full-resolution\nscore only, so it does not affect the coarse search.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "float",
+          "default": null
+        },
+        "min_variance": {
+          "description": "Image windows whose grey-level variance is not above this value are\nskipped. Raise it to ignore flat, noisy background. ZNCC only.",
+          "type": "number",
+          "format": "float",
+          "minimum": 0.0,
+          "default": 1e-8
+        },
+        "min_distance": {
+          "description": "Matches at most this far apart, along both axes, are the same object:\nthe better one is kept. `None` means a quarter of the shorter template\nside.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0,
+          "default": null,
+          "x-unit": "px"
+        },
+        "region": {
+          "description": "Search only this part of the image. Matches lie completely inside it.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Region"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "angles": {
+          "description": "Search only these angles, out of those the template was compiled for.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AngleRange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "beam_width": {
+          "description": "Candidates followed from one pyramid level to the next. The coarsest\nlevel, where scores are least reliable, passes on four times as many.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1,
+          "default": 8
+        },
+        "roi_radius": {
+          "description": "How far, in pixels of the finer level, to search around a candidate.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1,
+          "default": 4,
+          "x-unit": "px"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Metric": {
+      "description": "Matching metric.",
+      "oneOf": [
+        {
+          "description": "Zero-mean normalized cross-correlation, in `[-1, 1]`. Invariant to\nlinear brightness and contrast changes.",
+          "type": "string",
+          "const": "zncc"
+        },
+        {
+          "description": "Negative mean squared difference per template pixel; 0 is a perfect match.",
+          "type": "string",
+          "const": "ssd"
+        }
+      ]
+    },
+    "Region": {
+      "description": "Rectangle in image pixels.",
+      "type": "object",
+      "properties": {
+        "x": {
+          "description": "Left column.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "y": {
+          "description": "Top row.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "width": {
+          "description": "Width in pixels.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1
+        },
+        "height": {
+          "description": "Height in pixels.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height"
+      ]
     }
-  },
-  "additionalProperties": false
+  }
 }

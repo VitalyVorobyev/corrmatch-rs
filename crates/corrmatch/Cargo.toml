@@ -1,31 +1,27 @@
 [package]
 name = "corrmatch"
 version.workspace = true
-description = "CPU-first template matching with ZNCC/SSD and coarse-to-fine pyramid search"
+description = "Template matching for grayscale images: position, rotation and scale with sub-pixel accuracy"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 homepage.workspace = true
-documentation.workspace = true
-readme = "README.md"
+documentation = "https://docs.rs/corrmatch"
+readme = "../../README.md"
 categories = ["algorithms", "multimedia::images", "science"]
 keywords = ["template-matching", "image-processing", "zncc", "pyramid", "rotation"]
 include = [
     "src/**",
     "tests/**",
     "benches/**",
-    "README.md",
-    "CHANGELOG.md",
-    "ROADMAP.md",
-    "performance.md",
-    "LICENSE",
+    "LICENSE-*",
 ]
 
 [dependencies]
 thiserror.workspace = true
 rayon = { workspace = true, optional = true }
-wide = { workspace = true, optional = true }
+multiversion = { workspace = true, optional = true }
 image = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
@@ -40,7 +36,7 @@ serde.workspace = true
 [features]
 default = []
 rayon = ["dep:rayon"]
-simd = ["dep:wide"]
+simd = ["dep:multiversion"]
 image-io = ["dep:image"]
 tracing = ["dep:tracing"]
 serde = ["dep:serde"]
@@ -48,6 +44,10 @@ serde = ["dep:serde"]
 # the schema describes the serde JSON shape.
 schemars = ["dep:schemars", "serde"]
 
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
 [[bench]]
-name = "corrmatch"
+name = "pipeline"
 harness = false

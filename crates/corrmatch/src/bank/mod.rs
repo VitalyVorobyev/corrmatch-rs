@@ -1,668 +1,320 @@
-//! Precomputed template assets for coarse-to-fine search.
-//!
-//! Compiling template assets once amortizes the cost of building pyramids and
-//! rotated variants across multiple match calls. Each cached rotation stores
-//! precomputed masked plans (ZNCC and SSD) for fast score evaluation.
-//! Rotated templates are cached lazily per level; each angle slot is populated
-//! at most once and stored in a `OnceLock` for thread-safe reuse when parallel
-//! search is introduced later.
+//! Compiled templates: everything about the template that can be prepared
+//! before an image arrives.
 
-mod angles;
+mod grid;
 
-pub use angles::AngleGrid;
-
-use crate::image::pyramid::{downsample_u8_2x2_box, ImagePyramid};
-use crate::image::{ImageView, OwnedImage};
-use crate::template::rotate::rotate_u8_bilinear_masked;
-use crate::template::{
-    MaskedSsdTemplatePlan, MaskedTemplatePlan, SsdTemplatePlan, Template, TemplatePlan,
-};
+use crate::bank::grid::Grid;
+use crate::config::{AngleRange, CompileConfig, RotationSearch, ScaleSearch};
+use crate::pixel::Pixel;
+use crate::search::Match;
+use crate::template::plan::TemplatePlan;
+use crate::template::sampler::{LevelGeometry, Pose, TemplateSampler};
+use crate::template::Template;
 use crate::util::{CorrMatchError, CorrMatchResult};
-#[cfg(feature = "rayon")]
-use rayon::prelude::*;
+use std::fmt;
 use std::sync::{Arc, OnceLock};
 
-/// Shortest template side, in pixels, allowed below level 0 of the pyramid.
+/// The pyramid stops before the shorter template side drops below this many
+/// pixels. Smaller ones match almost anything, so the true position gets lost
+/// among false peaks at the coarsest level; see `tests/success_rate.rs`.
+const MIN_LEVEL_SIDE: f64 = 12.0;
+
+/// The pyramid stops when filtering has removed all but this fraction of the
+/// template's contrast.
+const MIN_CONTRAST_RATIO: f64 = 0.02;
+
+/// Largest number of poses at one level.
+const MAX_POSES: usize = 1 << 20;
+
+/// Rendered poses are kept for later searches as long as a level needs less
+/// memory than this for all of them.
+const MAX_CACHED_BYTES_PER_LEVEL: usize = 64 << 20;
+
+/// Angle and scale index of a pose at one level.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct PoseIndex {
+    pub(crate) scale: usize,
+    pub(crate) angle: usize,
+}
+
+struct Level<P> {
+    geometry: LevelGeometry,
+    angles: Grid,
+    scales: Grid,
+    /// Rendered poses, or empty if they would take too much memory.
+    cache: Vec<OnceLock<Option<Arc<TemplatePlan<P>>>>>,
+}
+
+/// One searched pose parameter with its step sizes at full resolution.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PoseAxis {
+    kind: AxisKind,
+    pub(crate) grid_step: f64,
+    pub(crate) min_step: f64,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum AxisKind {
+    Angle(AngleRange),
+    Scale { min: f64, max: f64 },
+}
+
+impl PoseAxis {
+    /// Moves a pose along the axis, or returns `None` if that leaves the
+    /// searched range.
+    pub(crate) fn shifted(&self, pose: Pose, step: f64) -> Option<Pose> {
+        match self.kind {
+            AxisKind::Angle(range) => {
+                let angle_deg = pose.angle_deg + step;
+                range
+                    .contains(angle_deg as f32, 1e-4)
+                    .then_some(Pose { angle_deg, ..pose })
+            }
+            AxisKind::Scale { min, max } => {
+                let scale = pose.scale + step;
+                (min - 1e-6..=max + 1e-6)
+                    .contains(&scale)
+                    .then_some(Pose { scale, ..pose })
+            }
+        }
+    }
+}
+
+/// Template prepared for matching: one rendering per pyramid level and pose.
 ///
-/// A smaller template is not distinctive enough to seed a coarse-to-fine
-/// search: the best coarse scores are chance resemblances and the true position
-/// drops out of the beam. Compilation therefore builds fewer levels than
-/// `max_levels` for small templates, and the search, which never goes deeper
-/// than the compiled template, follows. Level 0 is always kept.
-const MIN_COARSE_SIDE_PX: usize = 8;
-
-/// Drops the coarse levels that are too small or too flat to search.
-/// `min_dim` is the smallest side the caller can use at all, level 0 included.
-fn trim_unusable_levels(levels: &mut Vec<OwnedImage>, min_dim: usize) -> CorrMatchResult<()> {
-    let mut last_err: Option<CorrMatchError> = None;
-    loop {
-        let level = match levels.last() {
-            Some(level) => level,
-            None => {
-                return Err(last_err.unwrap_or(CorrMatchError::DegenerateTemplate {
-                    reason: "zero variance",
-                }));
-            }
-        };
-
-        let short_side = level.width().min(level.height());
-        if levels.len() > 1 && short_side < MIN_COARSE_SIDE_PX {
-            levels.pop();
-            continue;
-        }
-
-        if short_side < min_dim {
-            levels.pop();
-            last_err = Some(CorrMatchError::DegenerateTemplate {
-                reason: "template too small for rotation",
-            });
-            continue;
-        }
-
-        match TemplatePlan::from_view(level.view()) {
-            Ok(_) => return Ok(()),
-            Err(err @ CorrMatchError::DegenerateTemplate { .. }) => {
-                levels.pop();
-                last_err = Some(err);
-            }
-            Err(err) => return Err(err),
-        }
-    }
+/// Poses are rendered on first use and cached, so reuse a compiled template
+/// across images. It can be shared between threads and matchers through an
+/// [`Arc`].
+pub struct CompiledTemplate<P = u8> {
+    size: (usize, usize),
+    rotation: Option<RotationSearch>,
+    scale: Option<ScaleSearch>,
+    sampler: TemplateSampler,
+    levels: Vec<Level<P>>,
 }
 
-fn downsample_mask(mask: &[u8], width: usize, height: usize) -> CorrMatchResult<Vec<u8>> {
-    let needed = width
-        .checked_mul(height)
-        .ok_or(CorrMatchError::InvalidDimensions { width, height })?;
-    if mask.len() < needed {
-        return Err(CorrMatchError::BufferTooSmall {
-            needed,
-            got: mask.len(),
-        });
-    }
-    if mask.len() > needed {
-        return Err(CorrMatchError::InvalidDimensions { width, height });
-    }
-    if width < 2 || height < 2 {
-        return Err(CorrMatchError::InvalidDimensions { width, height });
-    }
-
-    let dst_width = width / 2;
-    let dst_height = height / 2;
-    let dst_len = dst_width
-        .checked_mul(dst_height)
-        .ok_or(CorrMatchError::InvalidDimensions {
-            width: dst_width,
-            height: dst_height,
-        })?;
-    let mut dst = vec![0u8; dst_len];
-
-    for y in 0..dst_height {
-        let row0 = &mask[(y * 2) * width..(y * 2) * width + width];
-        let row1 = &mask[(y * 2 + 1) * width..(y * 2 + 1) * width + width];
-        for x in 0..dst_width {
-            let idx = 2 * x;
-            let m = row0[idx] & row0[idx + 1] & row1[idx] & row1[idx + 1];
-            dst[y * dst_width + x] = if m == 0 { 0 } else { 1 };
-        }
-    }
-
-    Ok(dst)
-}
-
-fn rotate_downsample_to_level(
-    base: ImageView<'_, u8>,
-    angle: f32,
-    fill: u8,
-    level: usize,
-) -> CorrMatchResult<(OwnedImage, Vec<u8>)> {
-    let (mut img, mut mask) = rotate_u8_bilinear_masked(base, angle, fill);
-    for _ in 0..level {
-        let view = img.view();
-        let next_img = downsample_u8_2x2_box(view)?;
-        let next_mask = downsample_mask(&mask, view.width(), view.height())?;
-        img = next_img;
-        mask = next_mask;
-    }
-    Ok((img, mask))
-}
-
-/// Configuration for compiling template assets with rotation support.
-#[non_exhaustive]
-#[derive(Clone, Debug)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "serde", serde(default, deny_unknown_fields))]
-pub struct CompileConfig {
-    /// Upper bound on pyramid levels. Fewer are built when a coarser level
-    /// would leave the shorter template side under 8 px.
-    #[cfg_attr(feature = "schemars", schemars(range(min = 1)))]
-    pub max_levels: usize,
-    /// Rotation step in degrees at the coarsest pyramid level. The step halves at
-    /// each finer level, down to `min_step_deg`.
-    #[cfg_attr(feature = "schemars", schemars(extend("exclusiveMinimum" = 0.0, "x-unit" = "deg")))]
-    pub coarse_step_deg: f32,
-    /// Minimum rotation step in degrees across levels.
-    #[cfg_attr(feature = "schemars", schemars(extend("exclusiveMinimum" = 0.0, "x-unit" = "deg")))]
-    pub min_step_deg: f32,
-    /// Fill value used for out-of-bounds rotations.
-    pub fill_value: u8,
-    /// Precompute all rotations for the coarsest level.
-    pub precompute_coarsest: bool,
-}
-
-impl Default for CompileConfig {
-    fn default() -> Self {
-        Self {
-            max_levels: 6,
-            coarse_step_deg: 10.0,
-            min_step_deg: 0.5,
-            fill_value: 0,
-            precompute_coarsest: true,
-        }
-    }
-}
-
-impl CompileConfig {
-    /// Validates the configuration, returning an error if any parameter is invalid.
-    pub fn validate(&self) -> CorrMatchResult<()> {
-        if self.max_levels == 0 {
-            return Err(CorrMatchError::InvalidConfig {
-                reason: "max_levels must be at least 1",
-            });
-        }
-        if !self.coarse_step_deg.is_finite() || self.coarse_step_deg <= 0.0 {
-            return Err(CorrMatchError::InvalidConfig {
-                reason: "coarse_step_deg must be a positive finite value",
-            });
-        }
-        if !self.min_step_deg.is_finite() || self.min_step_deg <= 0.0 {
-            return Err(CorrMatchError::InvalidConfig {
-                reason: "min_step_deg must be a positive finite value",
-            });
-        }
-        if self.min_step_deg > self.coarse_step_deg {
-            return Err(CorrMatchError::InvalidConfig {
-                reason: "min_step_deg must not exceed coarse_step_deg",
-            });
-        }
-        Ok(())
-    }
-}
-
-/// Configuration for compiling template assets without rotation support.
-#[non_exhaustive]
-#[derive(Clone, Debug)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "serde", serde(default, deny_unknown_fields))]
-pub struct CompileConfigNoRot {
-    /// Upper bound on pyramid levels. Fewer are built when a coarser level
-    /// would leave the shorter template side under 8 px.
-    #[cfg_attr(feature = "schemars", schemars(range(min = 1)))]
-    pub max_levels: usize,
-}
-
-impl Default for CompileConfigNoRot {
-    fn default() -> Self {
-        Self { max_levels: 6 }
-    }
-}
-
-impl CompileConfigNoRot {
-    /// Validates the configuration, returning an error if any parameter is invalid.
-    pub fn validate(&self) -> CorrMatchResult<()> {
-        if self.max_levels == 0 {
-            return Err(CorrMatchError::InvalidConfig {
-                reason: "max_levels must be at least 1",
-            });
-        }
-        Ok(())
-    }
-}
-
-pub(crate) struct RotatedTemplate {
-    angle_deg: f32,
-    zncc: MaskedTemplatePlan,
-    ssd: MaskedSsdTemplatePlan,
-}
-
-impl RotatedTemplate {
-    pub(crate) fn zncc_plan(&self) -> &MaskedTemplatePlan {
-        &self.zncc
-    }
-
-    pub(crate) fn ssd_plan(&self) -> &MaskedSsdTemplatePlan {
-        &self.ssd
-    }
-}
-
-struct LevelBank {
-    grid: AngleGrid,
-    slots: Vec<OnceLock<RotatedTemplate>>,
-}
-
-/// Compiled template assets with rotation support (internal implementation detail).
-pub(crate) struct CompiledTemplateRot {
-    levels: Vec<OwnedImage>,
-    banks: Vec<LevelBank>,
-    unmasked_zncc: Vec<TemplatePlan>,
-    unmasked_ssd: Vec<SsdTemplatePlan>,
-    cfg: CompileConfig,
-}
-
-impl CompiledTemplateRot {
-    /// Compiles template assets for matching with rotation support.
-    pub fn compile(tpl: &Template, cfg: CompileConfig) -> CorrMatchResult<Self> {
-        let _span = trace_span!(
-            "compile_template",
-            rotation = true,
-            max_levels = cfg.max_levels
-        )
-        .entered();
-
-        let pyramid = ImagePyramid::build_u8(tpl.view(), cfg.max_levels)?;
-        let mut levels = pyramid.into_levels();
-        trim_unusable_levels(&mut levels, 3)?;
-
-        let mut unmasked_zncc = Vec::with_capacity(levels.len());
-        let mut unmasked_ssd = Vec::with_capacity(levels.len());
-        for level in levels.iter() {
-            unmasked_zncc.push(TemplatePlan::from_view(level.view())?);
-            unmasked_ssd.push(SsdTemplatePlan::from_view(level.view())?);
-        }
-
-        let mut banks = Vec::with_capacity(levels.len());
-        let coarsest_idx = levels.len().saturating_sub(1);
-        for (level_idx, _level) in levels.iter().enumerate() {
-            let shift = coarsest_idx.saturating_sub(level_idx);
-            let factor = (1u64.checked_shl(shift as u32).unwrap_or(u64::MAX)) as f32;
-            let step = (cfg.coarse_step_deg / factor).max(cfg.min_step_deg);
-            let grid = AngleGrid::full(step)?;
-            let slots = (0..grid.len()).map(|_| OnceLock::new()).collect();
-            banks.push(LevelBank { grid, slots });
-        }
-
-        if cfg.precompute_coarsest {
-            let coarsest_idx = levels.len().saturating_sub(1);
-            let base = levels.first().ok_or(CorrMatchError::IndexOutOfBounds {
-                index: 0,
-                len: levels.len(),
-                context: "level",
-            })?;
-            let coarsest = levels
-                .get(coarsest_idx)
-                .ok_or(CorrMatchError::IndexOutOfBounds {
-                    index: coarsest_idx,
-                    len: levels.len(),
-                    context: "level",
-                })?;
-            if let Some(bank) = banks.get_mut(coarsest_idx) {
-                let _precompute_span =
-                    trace_span!("precompute_rotations", count = bank.grid.len()).entered();
-
-                #[cfg(feature = "rayon")]
-                {
-                    // Parallel precomputation of rotated templates
-                    let angles: Vec<(usize, f32)> = bank.grid.iter().enumerate().collect();
-                    let results: Vec<CorrMatchResult<(usize, RotatedTemplate)>> = angles
-                        .into_par_iter()
-                        .map(|(idx, angle)| {
-                            let (rotated_img, mask) = rotate_downsample_to_level(
-                                base.view(),
-                                angle,
-                                cfg.fill_value,
-                                coarsest_idx,
-                            )?;
-                            debug_assert_eq!(rotated_img.width(), coarsest.width());
-                            debug_assert_eq!(rotated_img.height(), coarsest.height());
-                            let mask: Arc<[u8]> = Arc::from(mask);
-                            let zncc_plan = MaskedTemplatePlan::from_rotated_parts(
-                                rotated_img.view(),
-                                mask.clone(),
-                                angle,
-                            )?;
-                            let ssd_plan = MaskedSsdTemplatePlan::from_rotated_parts(
-                                rotated_img.view(),
-                                mask,
-                                angle,
-                            )?;
-                            let rotated = RotatedTemplate {
-                                angle_deg: angle,
-                                zncc: zncc_plan,
-                                ssd: ssd_plan,
-                            };
-                            Ok((idx, rotated))
-                        })
-                        .collect();
-
-                    // Store results (checking for errors)
-                    for result in results {
-                        let (idx, rotated) = result?;
-                        let _ = bank.slots[idx].set(rotated);
-                    }
-                }
-
-                #[cfg(not(feature = "rayon"))]
-                {
-                    // Sequential precomputation
-                    for (idx, angle) in bank.grid.iter().enumerate() {
-                        let (rotated_img, mask) = rotate_downsample_to_level(
-                            base.view(),
-                            angle,
-                            cfg.fill_value,
-                            coarsest_idx,
-                        )?;
-                        debug_assert_eq!(rotated_img.width(), coarsest.width());
-                        debug_assert_eq!(rotated_img.height(), coarsest.height());
-                        let mask: Arc<[u8]> = Arc::from(mask);
-                        let zncc_plan = MaskedTemplatePlan::from_rotated_parts(
-                            rotated_img.view(),
-                            mask.clone(),
-                            angle,
-                        )?;
-                        let ssd_plan = MaskedSsdTemplatePlan::from_rotated_parts(
-                            rotated_img.view(),
-                            mask,
-                            angle,
-                        )?;
-                        let rotated = RotatedTemplate {
-                            angle_deg: angle,
-                            zncc: zncc_plan,
-                            ssd: ssd_plan,
-                        };
-                        let _ = bank.slots[idx].set(rotated);
-                    }
-                }
-            }
-        }
-
-        Ok(Self {
-            levels,
-            banks,
-            unmasked_zncc,
-            unmasked_ssd,
-            cfg,
-        })
-    }
-
-    /// Returns the number of pyramid levels.
-    pub fn num_levels(&self) -> usize {
-        self.levels.len()
-    }
-
-    /// Returns the width and height for a pyramid level.
-    pub fn level_size(&self, level: usize) -> Option<(usize, usize)> {
-        self.levels
-            .get(level)
-            .map(|img| (img.width(), img.height()))
-    }
-
-    /// Returns the angle grid for a pyramid level.
-    pub fn angle_grid(&self, level: usize) -> Option<&AngleGrid> {
-        self.banks.get(level).map(|bank| &bank.grid)
-    }
-
-    /// Returns an unmasked ZNCC template plan for a given level.
-    pub fn unmasked_zncc_plan(&self, level: usize) -> CorrMatchResult<&TemplatePlan> {
-        self.unmasked_zncc
-            .get(level)
-            .ok_or(CorrMatchError::IndexOutOfBounds {
-                index: level,
-                len: self.unmasked_zncc.len(),
-                context: "level",
-            })
-    }
-
-    /// Returns an unmasked SSD template plan for a given level.
-    pub fn unmasked_ssd_plan(&self, level: usize) -> CorrMatchResult<&SsdTemplatePlan> {
-        self.unmasked_ssd
-            .get(level)
-            .ok_or(CorrMatchError::IndexOutOfBounds {
-                index: level,
-                len: self.unmasked_ssd.len(),
-                context: "level",
-            })
-    }
-
-    pub(crate) fn rotated(
-        &self,
-        level: usize,
-        angle_idx: usize,
-    ) -> CorrMatchResult<&RotatedTemplate> {
-        let bank = self
-            .banks
-            .get(level)
-            .ok_or(CorrMatchError::IndexOutOfBounds {
-                index: level,
-                len: self.banks.len(),
-                context: "level",
-            })?;
-        let slot = bank
-            .slots
-            .get(angle_idx)
-            .ok_or(CorrMatchError::IndexOutOfBounds {
-                index: angle_idx,
-                len: bank.slots.len(),
-                context: "angle_idx",
-            })?;
-        let level_img = self
-            .levels
-            .get(level)
-            .ok_or(CorrMatchError::IndexOutOfBounds {
-                index: level,
-                len: self.levels.len(),
-                context: "level",
-            })?;
-        let angle = bank.grid.angle_at(angle_idx);
-        if let Some(rotated) = slot.get() {
-            debug_assert!((rotated.angle_deg - angle).abs() < 1e-6);
-            debug_assert_eq!(rotated.zncc.width(), level_img.width());
-            debug_assert_eq!(rotated.zncc.height(), level_img.height());
-            return Ok(rotated);
-        }
-        let base = self
-            .levels
-            .first()
-            .ok_or(CorrMatchError::IndexOutOfBounds {
-                index: 0,
-                len: self.levels.len(),
-                context: "level",
-            })?;
-        let (rotated_img, mask) =
-            rotate_downsample_to_level(base.view(), angle, self.cfg.fill_value, level)?;
-        debug_assert_eq!(rotated_img.width(), level_img.width());
-        debug_assert_eq!(rotated_img.height(), level_img.height());
-        let mask: Arc<[u8]> = Arc::from(mask);
-        let zncc_plan =
-            MaskedTemplatePlan::from_rotated_parts(rotated_img.view(), mask.clone(), angle)?;
-        let ssd_plan = MaskedSsdTemplatePlan::from_rotated_parts(rotated_img.view(), mask, angle)?;
-        let rotated = RotatedTemplate {
-            angle_deg: angle,
-            zncc: zncc_plan,
-            ssd: ssd_plan,
-        };
-        let _ = slot.set(rotated);
-        Ok(slot.get().expect("rotated template should be initialized"))
-    }
-}
-
-/// Compiled template assets without rotation support.
-pub(crate) struct CompiledTemplateNoRot {
-    levels: Vec<OwnedImage>,
-    unmasked_zncc: Vec<TemplatePlan>,
-    unmasked_ssd: Vec<SsdTemplatePlan>,
-}
-
-impl CompiledTemplateNoRot {
-    /// Compiles template assets without rotation support.
-    pub fn compile(tpl: &Template, cfg: CompileConfigNoRot) -> CorrMatchResult<Self> {
+impl<P: Pixel> CompiledTemplate<P> {
+    /// Prepares `template` for the poses selected by `cfg`.
+    ///
+    /// Returns an error if the configuration is invalid or all template pixels
+    /// are equal.
+    pub fn new(template: &Template<P>, cfg: &CompileConfig) -> CorrMatchResult<Self> {
         cfg.validate()?;
-        let _span = trace_span!(
-            "compile_template",
-            rotation = false,
-            max_levels = cfg.max_levels
-        )
-        .entered();
+        let _span = trace_span!("compile_template", max_levels = cfg.max_levels).entered();
+        let (width, height) = (template.width(), template.height());
+        let min_scale = cfg.scale.map_or(1.0, |scale| f64::from(scale.min));
+        let shorter = width.min(height) as f64 * min_scale;
+        let mut max_level = 0;
+        while max_level + 1 < cfg.max_levels
+            && shorter / f64::from(2u32 << max_level) >= MIN_LEVEL_SIDE
+        {
+            max_level += 1;
+        }
+        // Shrinking blurs like one more pyramid level.
+        let extra = usize::from(min_scale < 1.0);
+        let sampler = TemplateSampler::new(template.view(), max_level + extra);
 
-        let pyramid = ImagePyramid::build_u8(tpl.view(), cfg.max_levels)?;
-        let mut levels = pyramid.into_levels();
-        trim_unusable_levels(&mut levels, 1)?;
-
-        let mut unmasked_zncc = Vec::with_capacity(levels.len());
-        let mut unmasked_ssd = Vec::with_capacity(levels.len());
-        for level in levels.iter() {
-            unmasked_zncc.push(TemplatePlan::from_view(level.view())?);
-            unmasked_ssd.push(SsdTemplatePlan::from_view(level.view())?);
+        let mut upright: Vec<TemplatePlan<P>> = Vec::with_capacity(max_level + 1);
+        for level in 0..=max_level {
+            let plan = sampler.plan::<P>(level, Pose::IDENTITY)?;
+            let std_dev = plan.std_dev();
+            match upright.first() {
+                None if std_dev <= 0.0 => {
+                    return Err(CorrMatchError::DegenerateTemplate {
+                        reason: "zero variance",
+                    });
+                }
+                Some(base)
+                    if std_dev < P::QUANTIZATION_STD
+                        || std_dev < MIN_CONTRAST_RATIO * base.std_dev() =>
+                {
+                    break;
+                }
+                _ => upright.push(plan),
+            }
         }
 
-        Ok(Self {
+        let coarsest = upright.len() - 1;
+        let max_scale = cfg.scale.map_or(1.0, |scale| f64::from(scale.max));
+        let mut levels = Vec::with_capacity(upright.len());
+        for (index, upright) in upright.iter().enumerate() {
+            let halvings = f64::from(1u32 << (coarsest - index));
+            let angles = cfg.rotation.map_or(Grid::single(0.0), |r| {
+                let step = (f64::from(r.coarse_step_deg) / halvings).max(r.min_step_deg.into());
+                if r.range.is_full_turn() {
+                    Grid::full_turn(step)
+                } else {
+                    Grid::range(r.range.min_deg.into(), r.range.max_deg.into(), step)
+                }
+            });
+            let scales = cfg.scale.map_or(Grid::single(1.0), |s| {
+                let step = (f64::from(s.coarse_step) / halvings).max(s.min_step.into());
+                Grid::range(s.min.into(), s.max.into(), step)
+            });
+            let poses = angles
+                .len()
+                .checked_mul(scales.len())
+                .filter(|&poses| poses <= MAX_POSES)
+                .ok_or(CorrMatchError::InvalidConfig {
+                    reason: "too many poses; increase the rotation or scale steps",
+                })?;
+            let bytes = poses as f64 * upright.memory() as f64 * max_scale * max_scale;
+            let cache = if bytes <= MAX_CACHED_BYTES_PER_LEVEL as f64 {
+                (0..poses).map(|_| OnceLock::new()).collect()
+            } else {
+                Vec::new()
+            };
+            levels.push(Level {
+                geometry: LevelGeometry::new(width, height, index),
+                angles,
+                scales,
+                cache,
+            });
+        }
+        let compiled = Self {
+            size: (width, height),
+            rotation: cfg.rotation,
+            scale: cfg.scale,
+            sampler,
             levels,
-            unmasked_zncc,
-            unmasked_ssd,
-        })
+        };
+        // Every search starts with these.
+        if !compiled.levels[coarsest].cache.is_empty() {
+            for pose in compiled.poses(coarsest, None) {
+                compiled.plan(coarsest, pose);
+            }
+        }
+        Ok(compiled)
     }
 
-    /// Returns the number of pyramid levels.
+    /// Returns the template width in pixels.
+    pub fn width(&self) -> usize {
+        self.size.0
+    }
+
+    /// Returns the template height in pixels.
+    pub fn height(&self) -> usize {
+        self.size.1
+    }
+
+    /// Returns the number of pyramid levels in use.
+    ///
+    /// This can be less than the configured maximum: the pyramid stops when the
+    /// template becomes too small or loses its contrast.
     pub fn num_levels(&self) -> usize {
         self.levels.len()
     }
 
-    /// Returns the width and height for a pyramid level.
-    pub fn level_size(&self, level: usize) -> Option<(usize, usize)> {
-        self.levels
-            .get(level)
-            .map(|img| (img.width(), img.height()))
-    }
-
-    /// Returns an unmasked ZNCC template plan for a given level.
-    pub fn unmasked_zncc_plan(&self, level: usize) -> CorrMatchResult<&TemplatePlan> {
-        self.unmasked_zncc
-            .get(level)
-            .ok_or(CorrMatchError::IndexOutOfBounds {
-                index: level,
-                len: self.unmasked_zncc.len(),
-                context: "level",
-            })
-    }
-
-    /// Returns an unmasked SSD template plan for a given level.
-    pub fn unmasked_ssd_plan(&self, level: usize) -> CorrMatchResult<&SsdTemplatePlan> {
-        self.unmasked_ssd
-            .get(level)
-            .ok_or(CorrMatchError::IndexOutOfBounds {
-                index: level,
-                len: self.unmasked_ssd.len(),
-                context: "level",
-            })
-    }
-}
-
-/// Private enum holding the actual compiled assets.
-enum CompiledTemplateKind {
-    Rotated(CompiledTemplateRot),
-    Unrotated(CompiledTemplateNoRot),
-}
-
-/// Compiled template assets for rotated or unrotated matching.
-///
-/// This type is opaque — the internal representation (rotated vs. unrotated)
-/// is an implementation detail. Use `Template::compile` /
-/// `CompiledTemplate::compile_rotated` when rotation search is required, or
-/// `CompiledTemplate::compile_unrotated` for the fast translation-only path.
-pub struct CompiledTemplate {
-    kind: CompiledTemplateKind,
-}
-
-impl CompiledTemplate {
-    /// Compiles rotation-enabled template assets.
-    pub fn compile_rotated(tpl: &Template, cfg: CompileConfig) -> CorrMatchResult<Self> {
-        Ok(Self {
-            kind: CompiledTemplateKind::Rotated(CompiledTemplateRot::compile(tpl, cfg)?),
+    /// Outline of the template at a match, in image coordinates: the outer
+    /// corners of its top-left, top-right, bottom-right and bottom-left pixels.
+    pub fn outline(&self, found: &Match) -> [(f32, f32); 4] {
+        let half = (
+            0.5 * self.size.0 as f32 * found.scale,
+            0.5 * self.size.1 as f32 * found.scale,
+        );
+        let (sin, cos) = found.angle_deg.to_radians().sin_cos();
+        [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(sx, sy)| {
+            let (x, y): (f32, f32) = (sx * half.0, sy * half.1);
+            (
+                found.center_x + cos * x - sin * y,
+                found.center_y + sin * x + cos * y,
+            )
         })
     }
 
-    /// Compiles rotation-disabled template assets.
-    pub fn compile_unrotated(tpl: &Template, cfg: CompileConfigNoRot) -> CorrMatchResult<Self> {
-        Ok(Self {
-            kind: CompiledTemplateKind::Unrotated(CompiledTemplateNoRot::compile(tpl, cfg)?),
-        })
+    pub(crate) fn geometry(&self, level: usize) -> &LevelGeometry {
+        &self.levels[level].geometry
     }
 
-    /// Returns `true` if this template was compiled with rotation support.
-    pub fn is_rotated(&self) -> bool {
-        matches!(self.kind, CompiledTemplateKind::Rotated(_))
+    /// All poses at a level, restricted to `angles` if given. Poses up to half a
+    /// step outside are included so that the range is fully covered.
+    pub(crate) fn poses(&self, level: usize, angles: Option<AngleRange>) -> Vec<PoseIndex> {
+        let level = &self.levels[level];
+        let tolerance = 0.5 * level.angles.step() as f32 + 1e-3;
+        let angles: Vec<usize> = (0..level.angles.len())
+            .filter(|&i| {
+                let angle = level.angles.value_at(i) as f32;
+                angles.is_none_or(|range| range.contains(angle, tolerance))
+            })
+            .collect();
+        (0..level.scales.len())
+            .flat_map(|scale| angles.iter().map(move |&angle| PoseIndex { scale, angle }))
+            .collect()
     }
 
-    /// Returns the number of pyramid levels.
-    pub fn num_levels(&self) -> usize {
-        match &self.kind {
-            CompiledTemplateKind::Rotated(rot) => rot.num_levels(),
-            CompiledTemplateKind::Unrotated(unrot) => unrot.num_levels(),
+    /// Poses at `level` next to a pose of the level above.
+    pub(crate) fn finer_poses(&self, level: usize, pose: PoseIndex) -> Vec<PoseIndex> {
+        let coarse = self.pose(level + 1, pose);
+        let level = &self.levels[level];
+        let angles = level.angles.around(coarse.angle_deg);
+        let scales = level.scales.around(coarse.scale);
+        scales
+            .into_iter()
+            .flat_map(|scale| angles.iter().map(move |&angle| PoseIndex { scale, angle }))
+            .collect()
+    }
+
+    pub(crate) fn pose(&self, level: usize, index: PoseIndex) -> Pose {
+        let level = &self.levels[level];
+        Pose {
+            angle_deg: level.angles.value_at(index.angle),
+            scale: level.scales.value_at(index.scale),
         }
     }
 
-    /// Returns the width and height for a pyramid level.
-    pub fn level_size(&self, level: usize) -> Option<(usize, usize)> {
-        match &self.kind {
-            CompiledTemplateKind::Rotated(rot) => rot.level_size(level),
-            CompiledTemplateKind::Unrotated(unrot) => unrot.level_size(level),
+    /// The pose parameters being searched, with `angles` as an additional limit.
+    pub(crate) fn pose_axes(&self, angles: Option<AngleRange>) -> Vec<PoseAxis> {
+        let level = &self.levels[0];
+        let mut axes = Vec::new();
+        if let Some(rotation) = &self.rotation {
+            axes.push(PoseAxis {
+                kind: AxisKind::Angle(angles.unwrap_or(rotation.range)),
+                grid_step: level.angles.step(),
+                min_step: rotation.min_step_deg.into(),
+            });
+        }
+        if let Some(scale) = &self.scale {
+            axes.push(PoseAxis {
+                kind: AxisKind::Scale {
+                    min: scale.min.into(),
+                    max: scale.max.into(),
+                },
+                grid_step: level.scales.step(),
+                min_step: scale.min_step.into(),
+            });
+        }
+        // An axis with a single sample has nothing to refine.
+        axes.retain(|axis| axis.grid_step > 0.0);
+        axes
+    }
+
+    /// Renders any pose; `None` if it leaves no pixels or no contrast.
+    pub(crate) fn render(&self, level: usize, pose: Pose) -> Option<Arc<TemplatePlan<P>>> {
+        let plan = self.sampler.plan::<P>(level, pose).ok()?;
+        (plan.std_dev() > 0.0).then(|| Arc::new(plan))
+    }
+
+    /// Like [`render`](Self::render) for a pose on the grid, using the cache.
+    pub(crate) fn plan(&self, level: usize, index: PoseIndex) -> Option<Arc<TemplatePlan<P>>> {
+        let render = || self.render(level, self.pose(level, index));
+        let entry = &self.levels[level];
+        match entry
+            .cache
+            .get(index.scale * entry.angles.len() + index.angle)
+        {
+            Some(slot) => slot.get_or_init(render).clone(),
+            None => render(),
         }
     }
+}
 
-    /// Returns the angle grid for a pyramid level.
-    pub fn angle_grid(&self, level: usize) -> Option<&AngleGrid> {
-        match &self.kind {
-            CompiledTemplateKind::Rotated(rot) => rot.angle_grid(level),
-            CompiledTemplateKind::Unrotated(_) => None,
-        }
-    }
-
-    /// Returns an unmasked ZNCC template plan for a given level.
-    pub fn unmasked_zncc_plan(&self, level: usize) -> CorrMatchResult<&TemplatePlan> {
-        match &self.kind {
-            CompiledTemplateKind::Rotated(rot) => rot.unmasked_zncc_plan(level),
-            CompiledTemplateKind::Unrotated(unrot) => unrot.unmasked_zncc_plan(level),
-        }
-    }
-
-    /// Returns an unmasked SSD template plan for a given level.
-    pub fn unmasked_ssd_plan(&self, level: usize) -> CorrMatchResult<&SsdTemplatePlan> {
-        match &self.kind {
-            CompiledTemplateKind::Rotated(rot) => rot.unmasked_ssd_plan(level),
-            CompiledTemplateKind::Unrotated(unrot) => unrot.unmasked_ssd_plan(level),
-        }
-    }
-
-    /// Returns the rotated template entry for a given level and angle.
-    pub(crate) fn rotated(
-        &self,
-        level: usize,
-        angle_idx: usize,
-    ) -> CorrMatchResult<&RotatedTemplate> {
-        match &self.kind {
-            CompiledTemplateKind::Rotated(rot) => rot.rotated(level, angle_idx),
-            CompiledTemplateKind::Unrotated(_) => Err(CorrMatchError::RotationUnavailable {
-                reason: "compiled without rotation support",
-            }),
-        }
-    }
-
-    /// Returns a masked ZNCC template plan for a given level and angle.
-    pub fn rotated_zncc_plan(
-        &self,
-        level: usize,
-        angle_idx: usize,
-    ) -> CorrMatchResult<&MaskedTemplatePlan> {
-        Ok(self.rotated(level, angle_idx)?.zncc_plan())
-    }
-
-    /// Returns a masked SSD template plan for a given level and angle.
-    pub fn rotated_ssd_plan(
-        &self,
-        level: usize,
-        angle_idx: usize,
-    ) -> CorrMatchResult<&MaskedSsdTemplatePlan> {
-        Ok(self.rotated(level, angle_idx)?.ssd_plan())
+impl<P> fmt::Debug for CompiledTemplate<P> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CompiledTemplate")
+            .field("size", &self.size)
+            .field("rotation", &self.rotation)
+            .field("scale", &self.scale)
+            .field("levels", &self.levels.len())
+            .finish_non_exhaustive()
     }
 }
