@@ -45,22 +45,20 @@ jobs:
           CARGO_REGISTRY_TOKEN: ${{ steps.cratesio.outputs.token }}
         shell: bash
         run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+
+          # Already published versions are skipped, so a failed run can be repeated.
           publish() {
             local crate="$1"
+            local index="https://index.crates.io/${crate:0:2}/${crate:2:2}/$crate"
 
-            for attempt in {1..10}; do
-              echo "Publishing $crate (attempt $attempt)..."
-
-              if cargo publish -p "$crate" --locked; then
-                return 0
-              fi
-
-              sleep 15
-            done
-
-            return 1
+            if curl -sSf "$index" | grep -qF "\"vers\":\"$VERSION\""; then
+              echo "$crate $VERSION is already published."
+            else
+              cargo publish -p "$crate" --locked
+            fi
           }
 
-          # Dependency order matters.
+          # Dependency order matters; cargo waits until a crate is available.
           publish corrmatch
           publish corrmatch-cli

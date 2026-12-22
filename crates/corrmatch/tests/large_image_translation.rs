@@ -1,8 +1,7 @@
-//! Regression: ZNCC window statistics in `f32`.
+//! Window sums must be exact on large images.
 //!
-//! The summed-area tables used to be `f32`, whose rounding on images of about a
-//! megapixel or more swamped the window variance, so that even an exact crop of
-//! the image was not found. The kernels had the same defect per window.
+//! From about a megapixel, `f32` summed-area tables round away the variance of a
+//! window, and even an exact crop of the image is not found.
 
 use corrmatch::{CompileConfig, ImageView, MatchConfig, Matcher, RotationSearch, Template};
 
@@ -69,8 +68,8 @@ fn exact_crop_is_found_in_large_images() {
     }
 }
 
-/// With the default depth of 6 a 64x64 template used to shrink to 4x4 when
-/// rotated, and the search returned a wrong place.
+/// The default depth must not shrink a rotated 64x64 template until it matches
+/// anywhere.
 #[test]
 fn rotated_template_is_found_with_default_depth() {
     let (size, side) = (384usize, 64usize);
@@ -112,8 +111,8 @@ fn rotated_template_is_found_with_default_depth() {
     }
 }
 
-/// An exact crop must score 1. With `f32` window sums, low-contrast windows
-/// scored anywhere from 0.2 to 2.4.
+/// An exact crop must score 1. Low-contrast windows need exact sums: the
+/// rounding of `f32` is larger than their variance.
 #[test]
 fn exact_crop_scores_one_on_low_contrast_windows() {
     let (width, height) = (96usize, 96usize);

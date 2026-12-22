@@ -14,8 +14,8 @@ the browser.
 
 ![Five brackets of different rotation and size, each found and outlined](https://github.com/VitalyVorobyev/corrmatch-rs/raw/main/book/images/matches.png)
 
-- **Reproducible.** Results are identical to the last bit for any number of
-  threads and any CPU vector extension.
+- **Reproducible.** On one machine, results are identical to the last bit,
+  whatever the number of threads and with or without the `simd` feature.
 - **Fast on a CPU.** A 128×128 template is found in a 1.3-megapixel image in
   about 1 ms, and at any rotation in a 640×480 image in about 6 ms
   ([details](#speed)).
@@ -135,12 +135,14 @@ Templates measure 32×32 to 160×24 pixels.
 
 | Search | Found | Largest error |
 |---|---|---|
-| Position | 720 of 720 | 0.33 px |
+| Position | 1440 of 1440 | 0.56 px |
 | Position and rotation | 128 of 128 | 0.31 px, 0.69° |
 | Position, rotation and scale | 40 of 40 | 0.17 px, 0.22°, 0.7 % |
 
-The median position error is 0.004 px. The largest errors come from the sub-pixel
-fit, which an uneven background next to the object can pull to one side.
+Position errors depend on where the object lies on the pixel grid. Between
+pixels the median is 0.09 px, and 95 % are below 0.17 px; on whole pixels the median
+is 0.004 px. The largest errors come from the sub-pixel fit, which an uneven
+background next to the object can pull to one side.
 [Validation](https://github.com/VitalyVorobyev/corrmatch-rs/blob/main/docs/VALIDATION.md)
 describes these tests and the file-based cases.
 
@@ -150,12 +152,12 @@ One core of an Apple M4 Pro, features `rayon` and `simd`:
 
 | Search | Image | 32×32 | 64×64 | 128×128 | 128×128, all cores |
 |---|---|---|---|---|---|
-| Position | 1280×1024 | 5.8 ms | 1.8 ms | 1.2 ms | 0.5 ms |
-| Position and any rotation | 640×480 | 60 ms | 15 ms | 6.1 ms | 1.9 ms |
+| Position | 1280×1024 | 5.5 ms | 1.7 ms | 1.3 ms | 0.7 ms |
+| Position and any rotation | 640×480 | 62 ms | 16 ms | 6.4 ms | 2.3 ms |
 
 Small templates take *longer*, because they cannot be halved as often. See
 [performance](https://github.com/VitalyVorobyev/corrmatch-rs/blob/main/docs/PERFORMANCE.md)
-for the method and a comparison with 0.2.
+for more cases and how to measure them.
 
 ## Features
 

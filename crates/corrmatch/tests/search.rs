@@ -177,7 +177,7 @@ fn region_limits_the_search() {
     ));
 }
 
-/// Thin templates used to be clipped to their upright bounding box.
+/// A rotated template may extend beyond its upright bounding box.
 #[test]
 fn thin_templates_are_found_at_every_angle() {
     let clean = render(Scene::Texture, SIZE, SIZE, 31);
@@ -224,7 +224,7 @@ fn objects_are_found_at_the_image_border() {
     }
 }
 
-/// Steps like 0.3 used to lose neighbouring angles to rounding.
+/// Rounding must not hide neighbouring angles, even for steps like 0.3.
 #[test]
 fn small_angle_steps_reach_their_resolution() {
     let clean = render(Scene::Natural, SIZE, SIZE, 33);
@@ -285,6 +285,117 @@ fn angle_ranges_are_respected() {
         assert!(found.angle_deg.abs() <= 30.01, "{found:?}");
         assert!(found.score < 0.8);
     }
+}
+
+/// An object a little outside the range pulls the search towards its angle.
+#[test]
+fn angle_limits_hold_next_to_an_object() {
+    let clean = render(Scene::Natural, SIZE, SIZE, 38);
+    let reference = quantize(&clean, 0.0, 0);
+    let limits = AngleRange::new(-10.0, 10.0);
+    for side in [40, 64, 120] {
+        let corner = (SIZE - side) / 2;
+        let object = crop(&reference, SIZE, corner, corner, side, side);
+        let template = Template::new(object, side, side).unwrap();
+        let compiled = Arc::new(template.compile(&compile_rotated()).unwrap());
+        let cfg = MatchConfig::default().with_angles(limits);
+        let matcher = Matcher::new(compiled, cfg).unwrap();
+        for angle in [-18.0, -13.0, 12.0, 14.0, 25.0] {
+            let turned = transform_about(&clean, SIZE, SIZE, 119.5, 119.5, angle, 1.0);
+            let image = quantize(&turned, 1.0, 1);
+            for m in matcher.top_matches(view(&image, SIZE), 5).unwrap() {
+                assert!(m.angle_deg.abs() <= 10.001, "{side} at {angle}: {m:?}");
+            }
+        }
+        // An object on the limit is still found, at the right angle.
+        let turned = transform_about(&clean, SIZE, SIZE, 119.5, 119.5, 10.0, 1.0);
+        let image = quantize(&turned, 1.0, 1);
+        let m = matcher.best_match(view(&image, SIZE)).unwrap().unwrap();
+        assert!((m.angle_deg - 10.0).abs() < 0.3, "{side}: {m:?}");
+        assert!((m.center_x - 119.5).abs() < 0.3, "{side}: {m:?}");
+    }
+}
+
+/// `MatchConfig::angles` narrows the compiled range and never widens it.
+#[test]
+fn angle_limits_do_not_extend_the_compiled_range() {
+    let clean = render(Scene::Natural, SIZE, SIZE, 39);
+    let object = crop(&quantize(&clean, 0.0, 0), SIZE, 90, 90, 60, 60);
+    let template = Template::new(object, 60, 60).unwrap();
+    let rotation = RotationSearch::between(-10.0, 10.0);
+    let compile = CompileConfig::default().with_rotation(rotation);
+    let image = quantize(
+        &transform_about(&clean, SIZE, SIZE, 119.5, 119.5, 14.0, 1.0),
+        1.0,
+        1,
+    );
+    let run = |limits| {
+        let cfg = MatchConfig::default().with_angles(limits);
+        search(&template, &compile, cfg, view(&image, SIZE), 3)
+    };
+    let found = run(AngleRange::new(5.0, 30.0));
+    assert!(!found.is_empty());
+    for m in found {
+        assert!((4.999..=10.001).contains(&m.angle_deg), "{m:?}");
+    }
+    assert!(run(AngleRange::new(12.0, 30.0)).is_empty());
+}
+
+/// Before the angle is refined, an imperfect object on the angle grid can score
+/// higher than a perfect one between two grid angles.
+#[test]
+fn best_match_is_the_first_of_the_top_matches() {
+    const SIDE: usize = 40;
+    let (cx, cy) = (79.5, 119.5);
+    for seed in 0..12 {
+        let clean = render(Scene::Texture, SIZE, SIZE, 40 + seed);
+        let object = crop(&quantize(&clean, 0.0, 0), SIZE, 60, 100, SIDE, SIDE);
+        let mut image = quantize(
+            &transform_about(&clean, SIZE, SIZE, cx, cy, 2.5, 1.0),
+            1.0,
+            1,
+        );
+        let mut rng = common::Rng::new(seed);
+        for (y, row) in object.as_chunks::<SIDE>().0.iter().enumerate() {
+            for (x, &v) in row.iter().enumerate() {
+                let worn = f32::from(v) + 16.0 * rng.normal();
+                image[(30 + y) * SIZE + 170 + x] = worn.round().clamp(0.0, 255.0) as u8;
+            }
+        }
+        let template = Template::new(object, SIDE, SIDE).unwrap();
+        let compiled = template.compile(&compile_rotated()).unwrap();
+        let matcher = Matcher::new(compiled, MatchConfig::default()).unwrap();
+        let image = view(&image, SIZE);
+        let found = matcher.top_matches(image, 5).unwrap();
+        assert_eq!(matcher.best_match(image).unwrap(), Some(found[0]), "{seed}");
+    }
+}
+
+#[test]
+fn refined_matches_keep_their_minimum_distance() {
+    let clean = render(Scene::Natural, SIZE, SIZE, 41);
+    let object = crop(&quantize(&clean, 0.0, 0), SIZE, 100, 100, 40, 40);
+    let template = Template::new(object, 40, 40).unwrap();
+    let compiled = Arc::new(template.compile(&compile_rotated()).unwrap());
+    let mut pairs = 0;
+    for angle in [2.5, 33.3, 71.0, 140.0] {
+        let turned = transform_about(&clean, SIZE, SIZE, 119.5, 119.5, angle, 1.0);
+        let image = quantize(&turned, 3.0, 1);
+        for distance in [1, 2, 4] {
+            let mut cfg = MatchConfig::default().with_min_distance(distance);
+            cfg.beam_width = 32;
+            let matcher = Matcher::new(Arc::clone(&compiled), cfg).unwrap();
+            let found = matcher.top_matches(view(&image, SIZE), 20).unwrap();
+            for (i, a) in found.iter().enumerate() {
+                for b in &found[..i] {
+                    let apart = (a.x - b.x).abs().max((a.y - b.y).abs());
+                    assert!(apart > distance as f32, "{distance}: {a:?}, {b:?}");
+                    pairs += 1;
+                }
+            }
+        }
+    }
+    assert!(pairs > 100);
 }
 
 #[test]

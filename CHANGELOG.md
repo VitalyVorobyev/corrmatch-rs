@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.3.1 - 2026-12-22
+
+### Fixed
+
+- `MatchConfig::angles` is a strict limit. Matches could lie outside by almost
+  a coarse step (10° by default), and a limit could reach beyond the compiled range.
+- `best_match` could return a weaker object than `top_matches`, if the better one
+  lay between two steps of the angle or scale grid. Candidates are now ranked after
+  their pose has been refined.
+- Matches keep `min_distance` after refinement as well.
+
+### Changed
+
+- Position-only searches on one thread are up to 8 % faster for small templates.
+- The documentation reports accuracy for objects between pixels, and limits the
+  promise of identical results to one machine.
+
 ## 0.3.0 - 2026-12-22
 
 Finds more, reports more, and has a smaller API. The configuration changed
@@ -125,23 +142,23 @@ Chore release: update dependencies
 
 ### Breaking Changes
 
-- **Workspace restructure** (F21): library, CLI, and Python bindings moved into
+- **Workspace restructure**: library, CLI, and Python bindings moved into
   `crates/corrmatch`, `crates/corrmatch-cli`, and `crates/corrmatch-py` respectively.
   The root `Cargo.toml` is now workspace-only.
 
-- **`#[non_exhaustive]`** (F1): `CorrMatchError`, `Metric`, `RotationMode`,
+- **`#[non_exhaustive]`**: `CorrMatchError`, `Metric`, `RotationMode`,
   `MatchConfig`, `CompileConfig`, and `CompileConfigNoRot` are now marked
   `#[non_exhaustive]`. External callers must use `Default::default()` and
   field mutation (or provided constructors) instead of struct literal syntax.
   Matching on `Metric` and `RotationMode` requires a `_` wildcard arm.
 
-- **Opaque `CompiledTemplate`** (F2): `CompiledTemplate` is now an opaque
+- **Opaque `CompiledTemplate`**: `CompiledTemplate` is now an opaque
   `pub struct` (previously a `pub enum`). The inner types `CompiledTemplateRot`
   and `CompiledTemplateNoRot` are `pub(crate)`. Use `is_rotated()` instead of
   pattern matching on the variants. `CompiledTemplate::compile` (the alias for
   `compile_rotated`) has been removed; use `compile_rotated` directly.
 
-- **`ValidCoord` fields promoted to `u32`** (F13): `ValidCoord { x: u32, y: u32 }`
+- **`ValidCoord` fields promoted to `u32`**: `ValidCoord { x: u32, y: u32 }`
   (previously `u16`). Code in `lowlevel` that reads `.x` or `.y` from a
   `ValidCoord` value may need type-cast updates.
 
@@ -156,39 +173,39 @@ Chore release: update dependencies
 
 ### Added
 
-- `CompileConfigNoRot::validate()` method (F7).
+- `CompileConfigNoRot::validate()` method.
 - `CompiledTemplate::is_rotated()` public method.
 - `Matcher::from_arc(Arc<CompiledTemplate>)` constructor enabling reusable
-  matchers from a single compiled template (F11). The Python
+  matchers from a single compiled template. The Python
   `CompiledTemplate.matcher(cfg)` is now idempotent and can be called
   repeatedly with different configs without recompiling the template.
-- MSRV CI job in `.github/workflows/ci.yml` (F4).
-- Python-native API layer (F3): `corrmatch.Match`, `corrmatch.MatchConfig`,
+- MSRV CI job in `.github/workflows/ci.yml`.
+- Python-native API layer: `corrmatch.Match`, `corrmatch.MatchConfig`,
   and `corrmatch.CompileConfig` are now `@dataclass(frozen=True, kw_only=True)`
   wrappers with `Literal["zncc", "ssd"]` typing, full Google-style
   docstrings, construction-time validation, and PEP 561 stubs
   (`__init__.pyi`, `_corrmatch.pyi`). Raw PyO3 types remain available under
   `corrmatch._corrmatch`. Type-checked with `mypy --strict` in CI.
-- Python test matrix expanded to include 3.10 and 3.12 (F14).
+- Python test matrix expanded to include 3.10 and 3.12.
 - Targeted Criterion benchmark groups for kernel dispatch and
-  parallel-vs-sequential (F19).
+  parallel-vs-sequential.
 
 ### Fixed
 
 - `release-pypi.yml` previously referenced a non-existent
-  `crates/corrmatch-py/Cargo.toml`; the workspace restructure (F21)
+  `crates/corrmatch-py/Cargo.toml`; the workspace restructure
   unbreaks the workflow.
 - Removed the stale `RUSTSEC-2024-0436` ignore in `audit.yml` — the
-  affected crate (`paste`) is no longer in the dependency tree (F6).
+  affected crate (`paste`) is no longer in the dependency tree.
 - Asymmetric rotation boundary handling between `rotate_u8_bilinear` and
   `rotate_u8_bilinear_masked` is now factored into a shared helper and
-  documented (F12).
+  documented.
 
 ### Removed
 
-- `TemplatePlan::t_prime()` (alias for `zero_mean()`) (F8).
-- `CompiledTemplate::compile` (alias for `compile_rotated`) (F10).
-- Dead `refine_to_finer_level` function in `search/refine.rs` (F9).
+- `TemplatePlan::t_prime()` (alias for `zero_mean()`).
+- `CompiledTemplate::compile` (alias for `compile_rotated`).
+- Dead `refine_to_finer_level` function in `search/refine.rs`.
 
 ## 0.1.0 - 2026-01-31
 

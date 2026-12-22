@@ -180,6 +180,20 @@ impl AngleRange {
         self.is_full_turn() || wrap_deg(angle_deg - centre).abs() <= half_span + tolerance
     }
 
+    /// The angle in the range that is nearest to `angle_deg`.
+    pub(crate) fn clamp(&self, angle_deg: f64) -> f64 {
+        if self.contains(angle_deg as f32, 0.0) {
+            return angle_deg;
+        }
+        let (min, max) = (f64::from(self.min_deg), f64::from(self.max_deg));
+        let centre = 0.5 * (min + max);
+        if wrap_deg((angle_deg - centre) as f32) < 0.0 {
+            min
+        } else {
+            max
+        }
+    }
+
     fn validate(&self) -> CorrMatchResult<()> {
         // Beyond this, `f32` angles become too coarse to be useful.
         let limit = 1080.0;
@@ -391,6 +405,16 @@ mod tests {
         assert!(range.contains(169.5, 1.0));
         assert!(!range.contains(0.0, 0.0));
         assert!(AngleRange::FULL_TURN.contains(77.0, 0.0));
+    }
+
+    #[test]
+    fn angles_are_clamped_to_the_nearer_limit() {
+        let range = AngleRange::new(170.0, 190.0);
+        assert_eq!(range.clamp(-175.0), -175.0);
+        assert_eq!(range.clamp(-169.0), 190.0);
+        assert_eq!(range.clamp(165.0), 170.0);
+        assert_eq!(AngleRange::new(5.0, 5.0).clamp(7.0), 5.0);
+        assert_eq!(AngleRange::FULL_TURN.clamp(-200.0), -200.0);
     }
 
     #[test]

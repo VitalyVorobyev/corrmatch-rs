@@ -13,7 +13,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # macOS has its own workflow, macos.yml.
+        os: [ubuntu-latest, windows-latest]
         python-version: ["3.12"]
         include:
           - os: ubuntu-latest

@@ -46,9 +46,6 @@ pub(crate) mod sealed {
         /// Holds intermediate values of the pyramid filter.
         type Wide: Copy + Default + Send + Sync;
 
-        /// Whether sums are exact, so that additions may be reordered freely.
-        const EXACT: bool;
-
         /// Smallest grey-level standard deviation that still carries
         /// information after quantization to this type.
         const QUANTIZATION_STD: f64;

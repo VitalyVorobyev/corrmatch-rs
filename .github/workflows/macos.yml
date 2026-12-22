@@ -1,0 +1,48 @@
+name: macOS
+
+# Separate from CI: GitHub's macOS machines can be unavailable for hours, which
+# would otherwise fail the checks of every other platform.
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Rust and Python
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          lfs: true
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace --all-features
+
+      - name: Build the Python package
+        uses: PyO3/maturin-action@v1
+        with:
+          command: build
+          args: --release -m crates/corrmatch-py/Cargo.toml --out dist --interpreter python
+
+      - name: Test the Python package
+        run: |
+          python -m pip install pytest pillow matplotlib dist/*.whl
+          python -m pytest crates/corrmatch-py/python/tests

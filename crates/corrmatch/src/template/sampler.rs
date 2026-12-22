@@ -145,6 +145,40 @@ impl TemplateSampler {
         top + fy * (bottom - top)
     }
 
+    /// Scores the template against itself in another pose at full resolution,
+    /// over the pixels both cover. Returns ZNCC and the negative mean squared
+    /// difference, or `None` if there is no overlap or no contrast.
+    pub(crate) fn self_score(&self, pose: Pose) -> Option<(f64, f64)> {
+        let (sin, cos) = pose.angle_deg.to_radians().sin_cos();
+        let (max_x, max_y) = ((self.width - 1) as f64, (self.height - 1) as f64);
+        let (cx, cy) = (max_x * 0.5, max_y * 0.5);
+        let (mut n, mut a, mut b) = (0.0, 0.0, 0.0);
+        let (mut aa, mut bb, mut ab) = (0.0, 0.0, 0.0);
+        for y in 0..self.height {
+            let row = &self.filtered[0][(y + self.pad) * self.stride() + self.pad..];
+            let dy = (y as f64 - cy) / pose.scale;
+            for (x, &value) in row[..self.width].iter().enumerate() {
+                let dx = (x as f64 - cx) / pose.scale;
+                let (u, v) = (cx + cos * dx + sin * dy, cy - sin * dx + cos * dy);
+                if !(0.0..=max_x).contains(&u) || !(0.0..=max_y).contains(&v) {
+                    continue;
+                }
+                let (p, q) = (f64::from(value), f64::from(self.sample(0, u, v)));
+                n += 1.0;
+                a += p;
+                b += q;
+                aa += p * p;
+                bb += q * q;
+                ab += p * q;
+            }
+        }
+        let scatter = (n * aa - a * a) * (n * bb - b * b);
+        (scatter > 0.0).then(|| {
+            let zncc = (n * ab - a * b) / scatter.sqrt();
+            (zncc.min(1.0), -(aa - 2.0 * ab + bb).max(0.0) / n)
+        })
+    }
+
     /// Renders the template at `level` in the given pose.
     ///
     /// A pixel belongs to the result if its footprint, `2^level / scale`

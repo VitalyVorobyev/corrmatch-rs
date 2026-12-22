@@ -78,7 +78,7 @@ fn benches(c: &mut Criterion) {
             b.iter(|| black_box(matcher.best_match(black_box(fixture.view())).unwrap()));
         });
     };
-    for side in [64, 128, 256] {
+    for side in [32, 64, 128, 256] {
         let template = large.template(side);
         run(
             &format!("translation/zncc/{side}"),
@@ -97,7 +97,7 @@ fn benches(c: &mut Criterion) {
         &large,
         &translation(&template, Metric::Zncc, true),
     );
-    for side in [64, 128] {
+    for side in [32, 64, 128] {
         let template = small.template(side);
         run(
             &format!("rotation/zncc/{side}"),
