@@ -22,7 +22,7 @@ from . import (
 
 __all__ = ["draw_matches", "extract_patch", "load_gray", "show_matches"]
 
-COLORS = ["#00c853", "#00b0ff", "#ffab00", "#ff4081", "#b388ff"]
+COLOR = "#ff6d00"
 
 
 def load_gray(path: str | Path) -> NDArray[np.uint8]:
@@ -67,17 +67,17 @@ def draw_matches(
 ) -> None:
     """Draws an image and the outline of each match on matplotlib axes.
 
-    A dot marks the centre and a line points to the middle of the top edge.
+    Numbers give the rank. A dot marks the centre, and a line points to the
+    middle of the template's top edge.
     """
     axes.imshow(image, cmap="gray")
     for index, match in reversed(list(enumerate(matches))):
-        color = COLORS[index % len(COLORS)]
         corners = match.outline(template_width, template_height)
         closed = np.vstack([corners, corners[:1]])
         top = corners[:2].mean(axis=0)
-        axes.plot(closed[:, 0], closed[:, 1], color=color, linewidth=2)
-        axes.plot([match.center_x, top[0]], [match.center_y, top[1]], color=color, linewidth=1.5)
-        axes.plot(match.center_x, match.center_y, "o", color=color, markersize=4)
+        axes.plot(closed[:, 0], closed[:, 1], color=COLOR, linewidth=2)
+        axes.plot([match.center_x, top[0]], [match.center_y, top[1]], color=COLOR, linewidth=1.5)
+        axes.plot(match.center_x, match.center_y, "o", color=COLOR, markersize=4)
         axes.annotate(
             str(index + 1),
             corners[0],
@@ -85,7 +85,7 @@ def draw_matches(
             fontsize=9,
             ha="center",
             va="center",
-            bbox={"boxstyle": "circle,pad=0.2", "facecolor": color, "edgecolor": "none"},
+            bbox={"boxstyle": "circle,pad=0.2", "facecolor": COLOR, "edgecolor": "none"},
         )
     axes.set_xlim(-0.5, image.shape[1] - 0.5)
     axes.set_ylim(image.shape[0] - 0.5, -0.5)

@@ -55,7 +55,7 @@ function check(label, raw, cx, cy, angle) {
   console.log(label, raw);
   assert.ok(Math.abs(found.center_x - cx) < 0.35, `${label}: center_x ${found.center_x} != ${cx}`);
   assert.ok(Math.abs(found.center_y - cy) < 0.35, `${label}: center_y ${found.center_y} != ${cy}`);
-  assert.ok(Math.abs(found.angle_deg - angle) < 1, `${label}: angle ${found.angle_deg} != ${angle}`);
+  assert.ok(Math.abs(found.angle_deg - angle) < 0.2, `${label}: angle ${found.angle_deg} != ${angle}`);
   assert.ok(found.score > 0.99, `${label}: score ${found.score}`);
 }
 
@@ -66,8 +66,12 @@ const match = (image, config) =>
 const translated = scene(101.5, 97, 0);
 check("translation", match(translated, defaults), 101.5, 97, 0);
 
-const rotated = { match: { rotation: "enabled" } };
+const rotated = { compile: { rotation: {} } };
 check("rotation", match(scene(130.5, 90, 33), rotated), 130.5, 90, 33);
+
+// Half of the full turn, away from the object.
+const elsewhere = { compile: { rotation: { range: { min_deg: 90, max_deg: 270 } } }, match: { min_score: 0.9 } };
+assert.deepEqual(JSON.parse(match(scene(130.5, 90, 33), elsewhere)).matches, []);
 
 // Template cut from a region of the image itself.
 const region = wasm.match_region_json(translated, WIDTH, HEIGHT, 90, 85, 40, 30, "{}");

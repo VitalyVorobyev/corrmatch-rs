@@ -13,7 +13,7 @@ include = [
     "config.schema.json",
     "config.example.json",
     "README.md",
-    "Cargo.toml",
+    "LICENSE-*",
 ]
 
 [dependencies]

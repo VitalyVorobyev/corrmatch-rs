@@ -1,6 +1,6 @@
 # Release checklist (crates.io + PyPI + npm)
 
-This is a practical checklist for cutting a tagged release and publishing both:
+This is a practical checklist for cutting a tagged release and publishing:
 - the Rust crate `corrmatch` to crates.io
 - the Python package `corrmatch` (from `crates/corrmatch-py/`) to PyPI
 - the WASM package `@vitavision/corrmatch` (from `crates/corrmatch-wasm/`) to npm
@@ -17,11 +17,15 @@ This is a practical checklist for cutting a tagged release and publishing both:
 cargo fmt --all
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
+cargo test -p corrmatch --no-default-features
+cargo xtask emit-schemas --check
+cargo deny check
 ```
 
 - Re-run validation + benches:
   - Synthetic validation: `docs/VALIDATION.md`
   - Benches: `performance.md`
+  - Figures, if the search changed: `python tools/figures.py`
 
 ## 2) crates.io (Rust)
 
@@ -43,18 +47,15 @@ cargo publish -p corrmatch
 cargo publish -p corrmatch-cli
 ```
 
-Notes:
-- `corrmatch-cli` should specify both `version = "x.y.z"` and `path = ".."` for `corrmatch`
-  while developing; Cargo will strip the `path` on publish.
-- `cargo package -p corrmatch-cli` will fail until the referenced `corrmatch` version exists on
-  crates.io. This is expected; publish `corrmatch` first.
+`cargo package -p corrmatch-cli` fails until the new `corrmatch` is on crates.io.
+That is expected.
 
 ## 3) PyPI (Python)
 
 Local wheel build + tests:
 
 ```bash
-python -m pip install -U maturin pytest numpy pillow
+python -m pip install -U maturin pytest numpy pillow matplotlib
 maturin build --release -m crates/corrmatch-py/Cargo.toml --out dist
 python -m pip install dist/*.whl
 python -m pytest crates/corrmatch-py/python/tests

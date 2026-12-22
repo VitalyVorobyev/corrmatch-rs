@@ -1,15 +1,14 @@
 # AGENTS.md
 
 ## Project purpose
-CorrMatch is a Rust library for CPU-first template matching with ZNCC scoring.
-It targets hierarchical search across image pyramids and rotation space.
+CorrMatch is a Rust library for CPU-first template matching with ZNCC and SSD.
+It searches position, rotation and scale from coarse to fine on an image pyramid.
 The focus is deterministic, reproducible matching for vision pipelines.
 Primary use cases include industrial inspection and document alignment.
 The crate prioritizes correctness, predictable performance, and minimal deps.
-Initial releases emphasize scalar kernels and clean APIs for extension.
 
 ## Non-goals
-- GPU backends or CUDA/OpenCL integrations in v1.
+- GPU backends or CUDA/OpenCL integrations.
 - OpenCV dependency or bindings.
 - End-to-end feature detection or keypoint pipelines.
 
@@ -18,7 +17,7 @@ Initial releases emphasize scalar kernels and clean APIs for extension.
 - Every public item must have rustdoc.
 - Prefer `Result<T, CorrMatchError>` with `thiserror`.
 - No allocations in hot loops unless justified.
-- No unsafe outside `crates/corrmatch/src/kernel/simd.rs`; any unsafe must be documented with invariants and tested.
+- No unsafe: the crate forbids it.
 
 ## Testing standards
 - Unit tests for math/refinement correctness.
@@ -30,12 +29,13 @@ Initial releases emphasize scalar kernels and clean APIs for extension.
 
 ## Feature policy
 - Default build must work with `--no-default-features`.
-- `rayon` and `simd` must not change results beyond documented floating tolerance.
+- `rayon` and `simd` must not change results, not even in the last bit.
 - Parallel search is opt-in via `MatchConfig.parallel` and must remain deterministic.
 
 ## Documentation policy
 - README shows quickstart + feature flags.
-- ROADMAP kept updated as milestones land.
+- CHANGELOG lists every visible change; ROADMAP holds open work only.
+- `CLAUDE.md` describes the architecture.
 
 ## Build, test, and quality gates
 

@@ -5,6 +5,9 @@ on:
     branches: [ main ]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ${{ matrix.os }}
@@ -46,10 +49,51 @@ jobs:
         run: cargo test --workspace --all-features
 
       - name: Cargo doc
-        run: cargo doc --no-deps --workspace
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --no-deps --workspace --all-features
+
+  # The workspace build enables most features of the library.
+  features:
+    name: Library with ${{ matrix.features || 'no features' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        features: ["", rayon, simd, image-io, serde, schemars, tracing]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          lfs: true
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Clippy
+        run: cargo clippy -p corrmatch --no-default-features --features "${{ matrix.features }}" --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test -p corrmatch --no-default-features --features "${{ matrix.features }}"
+
+  policy:
+    name: Dependencies and semantic versioning
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Licences, sources, advisories
+        uses: EmbarkStudios/cargo-deny-action@v2
+
+      - name: Compare the public API with the last release
+        uses: obi1kenobi/cargo-semver-checks-action@v2
+        with:
+          package: corrmatch
 
   msrv:
-    name: MSRV check (rust-version = 1.88)
+    name: Minimum supported Rust version
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

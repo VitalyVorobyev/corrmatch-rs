@@ -1,149 +1,72 @@
-# corrmatch-py
+# corrmatch for Python
 
-Python bindings for [corrmatch](https://github.com/VitalyVorobyev/corrmatch-rs) - CPU-first template matching library.
-
-## Installation
-
-### From source (development)
+Finds a grayscale template in an image: position, and optionally rotation and
+scale, to a fraction of a pixel. A typed wrapper around the Rust library
+[corrmatch](https://github.com/VitalyVorobyev/corrmatch-rs).
 
 ```bash
-# Install maturin
-pip install maturin
-
-# Build and install in development mode
-cd corrmatch-py
-maturin develop
-
-# Or build a release wheel
-maturin build --release
-pip install target/wheels/corrmatch-*.whl
+pip install corrmatch          # needs Python 3.10 or newer
+pip install "corrmatch[viz]"   # with the matplotlib helpers
 ```
 
-## Usage
+## Use
 
-### Quick one-shot matching
-
-```python
-import numpy as np
-import corrmatch
-
-# Load your images as numpy arrays (2D uint8)
-image = np.array(...)      # shape: (height, width)
-template = np.array(...)   # shape: (height, width)
-
-# Simple matching (translation only)
-result = corrmatch.match_template(image, template)
-print(f"Found at ({result.x}, {result.y}) with score {result.score}")
-
-# With rotation
-result = corrmatch.match_template(image, template, rotation="enabled")
-print(f"Found at ({result.x}, {result.y}), angle={result.angle_deg}deg, score={result.score}")
-```
-
-### Efficient repeated matching
-
-For matching the same template against multiple images:
+Images are 2-D numpy arrays of dtype `uint8`, `uint16` or `float32`. Image and
+template must have the same dtype; any memory layout works.
 
 ```python
 import corrmatch
 
-# Create and compile template once
-tpl = corrmatch.Template(template_array)
-compiled = tpl.compile()  # With rotation support
-# Or: compiled = tpl.compile_no_rotation()  # Faster, no rotation
+found = corrmatch.match_template(image, template)
+if found is not None:
+    print(found.center_x, found.center_y, found.score)
+```
 
-# Create matcher
-matcher = compiled.matcher()
+To search many images, prepare the template once:
 
-# Match against multiple images
+```python
+from corrmatch import CompileConfig, MatchConfig, RotationSearch, ScaleSearch, Template
+
+poses = CompileConfig(rotation=RotationSearch(), scale=ScaleSearch(min=0.9, max=1.1))
+matcher = Template(template).compile(poses).matcher(MatchConfig(min_score=0.8, parallel=True))
+
 for image in images:
-    result = matcher.match_image(image)
-    # Or: results = matcher.match_topk(image, k=5)  # Top 5 matches
+    for found in matcher.top_matches(image, k=10):
+        print(found.center_x, found.center_y, found.angle_deg, found.scale, found.score)
 ```
 
-### Configuration
+- Without `min_score` you always get the best place, even if the object is absent.
+- Pixel centres have integer coordinates. Positive angles turn clockwise on screen.
+- The search releases the GIL, and a matcher can be shared between threads.
+- An invalid configuration raises `ValueError` when it is created. An unsupported
+  array raises `TypeError`.
+
+`help(corrmatch.MatchConfig)` describes every setting. The
+[main README](https://github.com/VitalyVorobyev/corrmatch-rs#readme) explains
+when the method fits, how it works, and how accurate and fast it is.
+
+## Show results
 
 ```python
-# Compile config (rotation parameters)
-compile_cfg = corrmatch.CompileConfig(
-    max_levels=6,           # Pyramid levels
-    coarse_step_deg=10.0,   # Initial angle step
-    min_step_deg=0.5,       # Finest angle step
-    fill_value=0,           # Fill for rotated edges
-)
-compiled = tpl.compile(compile_cfg)
+from corrmatch import viz
 
-# Match config
-match_cfg = corrmatch.MatchConfig(
-    metric="zncc",          # "zncc" or "ssd"
-    rotation="enabled",     # "enabled" or "disabled"
-    parallel=True,          # Use rayon parallelism
-    beam_width=8,           # Candidates per level
-    nms_radius=6,           # Non-maximum suppression radius
-)
-matcher = compiled.matcher(match_cfg)
+viz.show_matches(image, template, matcher.top_matches(image, k=5))
 ```
 
-### Loading from files
-
-```python
-# Load template from image file
-tpl = corrmatch.Template.from_file("template.png")
-```
-
-## Visualization (matplotlib)
-
-CorrMatch includes a small visualization helper to inspect results in an
-interactive matplotlib window (rotated detection frame + template + matched
-patch + deskew + diff).
-
-Install extra dependencies:
+The same from a shell, optionally with a configuration file of `corrmatch-cli`:
 
 ```bash
-pip install -e ".[viz]"
+corrmatch-viz --image image.png --template template.png --rotation --top-k 5
+corrmatch-viz --config config.json --save figure.png
 ```
 
-Run from Python:
+## Build from source
 
-```python
-import corrmatch
-import corrmatch.viz as viz
-
-match_cfg = corrmatch.MatchConfig(rotation="enabled", metric="zncc")
-fig, matches = viz.match_and_show(image, template, topk=5, match_cfg=match_cfg)
-```
-
-Or as a CLI:
+Needs Rust 1.91 or newer.
 
 ```bash
-corrmatch-viz --image image.png --template template.png --rotation enabled --topk 5
-```
-
-Angle convention: positive angles are **clockwise** (x right, y down).
-
-## API Reference
-
-### Classes
-
-- `Template`: Grayscale template image
-- `CompiledTemplate`: Pre-compiled template with pyramids
-- `Matcher`: Template matcher for coarse-to-fine search
-- `Match`: Match result with x, y, angle_deg, score
-- `CompileConfig`: Template compilation settings
-- `MatchConfig`: Matching parameters
-
-### Functions
-
-- `match_template(image, template, ...)`: One-shot matching
-
-## Building
-
-Requires:
-- Rust toolchain (1.88+)
-- Python 3.11+
-- maturin (`pip install maturin`)
-
-```bash
-cd corrmatch-py
-PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1 maturin develop
+cd crates/corrmatch-py
+pip install maturin pytest pillow matplotlib
+maturin develop --release
+pytest python/tests
 ```

@@ -36,6 +36,7 @@ fn translation_defaults_find_the_template() {
     const TRIALS: usize = 30;
     let mut report = String::new();
     let (mut found, mut total) = (0, 0);
+    let mut worst = 0.0f32;
     for scene in SCENES {
         let clean = render(scene, SIZE, SIZE, 1);
         let reference = quantize(&clean, 0.0, 0);
@@ -60,8 +61,10 @@ fn translation_defaults_find_the_template() {
                     .best_match(view)
                     .unwrap()
                     .unwrap();
-                if (m.x - x as f32).abs() <= 1.0 && (m.y - y as f32).abs() <= 1.0 {
+                let shift = (m.x - x as f32).abs().max((m.y - y as f32).abs());
+                if shift <= 1.0 {
                     hits += 1;
+                    worst = worst.max(shift);
                 }
             }
             report += &format!("{scene:?} {w}x{h}: {hits}/{TRIALS}\n");
@@ -69,7 +72,7 @@ fn translation_defaults_find_the_template() {
             total += TRIALS;
         }
     }
-    println!("{report}{found}/{total}");
+    println!("{report}{found}/{total}, shift {worst:.3} px");
     assert!(found * 100 >= total * 99, "{report}{found}/{total}");
 }
 

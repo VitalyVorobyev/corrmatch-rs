@@ -100,6 +100,12 @@ pub use util::{CorrMatchError, CorrMatchResult};
 #[cfg(feature = "image-io")]
 pub mod io {
     pub use crate::image::io::{
-        load_gray_image, owned_from_dynamic_image, owned_from_gray_image, view_from_gray_image,
+        load_gray16_image, load_gray_image, owned_from_dynamic_image, owned_from_gray_image,
+        view_from_gray_image,
     };
 }
+
+// Compiles the examples in the README.
+#[cfg(doctest)]
+#[doc = include_str!("../../../README.md")]
+struct Readme;

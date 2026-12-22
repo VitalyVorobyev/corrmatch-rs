@@ -1,8 +1,8 @@
 # @vitavision/corrmatch
 
 WebAssembly build of [corrmatch](https://github.com/VitalyVorobyev/corrmatch-rs):
-coarse-to-fine template matching (ZNCC or SSD, optional rotation search) on
-8-bit grayscale images, in the browser.
+template matching on 8-bit grayscale images in the browser, with optional search
+over rotation and scale.
 
 ```js
 import init, {
@@ -14,7 +14,8 @@ import init, {
 await init();
 
 const config = JSON.parse(default_config_json());
-config.match.rotation = "enabled";
+config.compile.rotation = {}; // all angles
+config.match.min_score = 0.8;
 
 // image and template: Uint8Array, row-major, one byte per pixel
 const result = JSON.parse(
@@ -37,12 +38,13 @@ Web Worker.
 {
   "matches": [
     {
-      "x": 107.01,
-      "y": 73.98,
-      "center_x": 130.51,
-      "center_y": 89.98,
-      "angle_deg": 33.06,
-      "score": 0.9998
+      "center_x": 130.5,
+      "center_y": 90.0,
+      "x": 107.0,
+      "y": 74.0,
+      "angle_deg": 33.0,
+      "scale": 1.0,
+      "score": 0.999
     }
   ],
   "template_width": 48,
@@ -51,53 +53,53 @@ Web Worker.
 ```
 
 `matches` holds up to `top_k` entries, best first. It is empty when nothing
-passes `match.min_score`. `score` is ZNCC (about -1 to 1) or, for `"ssd"`, the
-negative sum of squared differences.
+passes `match.min_score`. Without a `min_score` it always holds the
+best place, even if the object is absent. `score` is ZNCC (-1 to 1) or, for
+`"ssd"`, the negative mean squared difference (0 is perfect).
 
 ## Coordinates
 
 - Pixel-centre coordinates: the integer `(i, j)` is the centre of pixel
   `(i, j)`; x points right and y down.
-- `x`, `y`: position of the centre of the template's top-left pixel when the
-  unrotated template is placed on the match, with sub-pixel refinement.
-- `center_x = x + (template_width - 1) / 2`, and the same for y. The template
-  turns about this point, so it is the one to draw from.
-- `angle_deg`: rotation about the centre, **clockwise** on screen, in
-  `[-180, 180)`. It is `0` when rotation is disabled.
+- `center_x`, `center_y`: the template centre. The template turns and scales
+  about this point.
+- `angle_deg`: **clockwise** on screen, in `[-180, 180)`.
+- `scale`: size of the object relative to the template.
+- `x`, `y`: where the centre of the template's top-left pixel would be without
+  rotation and scale: `center_x - (template_width - 1) / 2`, and the same for y.
 
-To outline a match, take the rectangle of size
-`template_width x template_height` centred at `(center_x, center_y)` and rotate
-it by `angle_deg`. On a canvas, whose integer coordinates are pixel corners,
-add 0.5 to the centre.
-
-Sub-pixel positions come from a parabolic fit and can be off by a few tenths of
-a pixel. Angles can be off by one step of the finest angle grid.
+To outline a match, take a rectangle of size
+`scale * template_width` by `scale * template_height` centred at
+`(center_x, center_y)` and rotate it by `angle_deg`. On a canvas, whose integer
+coordinates are pixel corners, add 0.5 to the centre.
 
 ## Configuration
 
-The JSON Schema ships as `@vitavision/corrmatch/schemas/match_request_config.json`.
-Missing fields take their defaults; unknown fields are rejected.
+```js
+const config = {
+  compile: {
+    rotation: { range: { min_deg: -10, max_deg: 10 } }, // omit to keep it upright
+    scale: { min: 0.9, max: 1.1 }, // omit for the original size
+  },
+  match: { min_score: 0.8, region: { x: 0, y: 0, width: 640, height: 240 } },
+  top_k: 5,
+};
+```
 
-**Pyramid depth** is chosen for you. `compile.max_levels` and
-`match.max_image_levels` (default 6) are upper bounds: fewer levels are used so
-that the shorter template side stays at least 8 px on the coarsest one. A 64x64
-template gets 4 levels, a 40x30 one 2, and sides of 256 px or more all 6.
-
-Very small templates remain less reliable, mainly with rotation: below about
-48 px expect some misses, and prefer a larger region. Fine noise-like texture
-does not survive downsampling and may need a smaller `max_levels`.
+Missing fields take their defaults; unknown fields are rejected. The JSON Schema
+ships as `@vitavision/corrmatch/schemas/match_request_config.json` and describes
+every field.
 
 Limits of this build:
 
 - `match.parallel` must be `false` (no threads).
-- `top_k` at most 256, `match.beam_width` at most 1024, `match.per_angle_topk`
-  at most 4096, `match.angle_half_range_steps` at most 64.
-- Angle steps of at least 0.1 degrees.
-- A rotation search whose exhaustively scanned level would hold more than 2^24
-  template pixels over all angles is rejected (large template with a very
-  shallow pyramid).
-- With rotation enabled the template is rotated inside its own `w x h` canvas,
-  so elongated templates keep only their central part at large angles.
+- `top_k` at most 256, `match.beam_width` at most 1024.
+- `compile.rotation.min_step_deg` at least 0.1, `compile.scale.min_step` at
+  least 0.001.
+
+The time grows with the number of angles and scales, and templates below about
+48 pixels take the longest. Narrow the ranges or set a `region` to stay
+interactive.
 
 ## License
 

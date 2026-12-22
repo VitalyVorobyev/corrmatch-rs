@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-CorrMatch is a CPU-first template matching library for grayscale images in Rust. It implements coarse-to-fine pyramid search with optional rotation and two metrics: ZNCC (Zero-Mean Normalized Cross-Correlation) and SSD (Sum of Squared Differences). The focus is deterministic, reproducible matching for industrial inspection and document alignment.
+CorrMatch is a CPU-first template matching library for grayscale images in Rust. It implements coarse-to-fine pyramid search with optional rotation and scale and two metrics: ZNCC (Zero-Mean Normalized Cross-Correlation) and SSD (Sum of Squared Differences). The focus is deterministic, reproducible matching for industrial inspection and document alignment.
 
 ## Build Commands
 
@@ -36,36 +36,40 @@ cargo doc --no-deps --workspace
 
 ## Architecture
 
-### Workspace Structure
-- `crates/corrmatch/src/` - Main library crate
-- `crates/corrmatch-cli/` - JSON-driven CLI tool
-- `crates/corrmatch/tests/` - Integration tests
-- `crates/corrmatch/benches/` - Criterion benchmarks
-- `synthetic_cases/` - Synthetic test case data (repo root)
-- `tools/synth_cases/` - Python synthetic test case generator
+### Workspace structure
+- `crates/corrmatch/` - the library
+- `crates/corrmatch-cli/` - JSON-driven command line tool
+- `crates/corrmatch-py/` - Python package (PyO3, maturin); public API in `python/corrmatch/`
+- `crates/corrmatch-wasm/` - npm package `@vitavision/corrmatch`
+- `xtask/` - `cargo xtask emit-schemas [--check]` writes the JSON Schemas
+- `synthetic_cases/` - ground-truth images, written by `tools/synth_cases/`
+- `tools/figures.py` - regenerates the images in `book/images/`
 
-### Core Matching Flow
+The configuration types in `crates/corrmatch/src/config.rs` are the only
+definition: the CLI, Python and npm packages use them through serde. After
+changing them, run `cargo xtask emit-schemas` and update
+`crates/corrmatch-py/python/corrmatch/config.py`.
 
-1. **Template Preparation**: `Template` → `CompiledTemplate` (builds pyramids, optional rotation banks)
-2. **Matching**: `Matcher` with `MatchConfig` runs coarse-to-fine search
-3. **Coarse-to-Fine**: Exhaustive scan at coarsest level → ROI refinement through finer levels → NMS → subpixel/subangle refinement
-4. **Result**: `Match { x, y, angle_deg, score }`
+### Matching flow
+1. `Template::compile(&CompileConfig)` builds a `CompiledTemplate`: one level per
+   halving, each with an angle and a scale grid. Poses are rendered on first use.
+2. `Matcher::new(compiled, MatchConfig)` validates. `best_match` / `top_matches`:
+   exhaustive scan at the coarsest level, local maxima, one candidate per object,
+   refinement level by level, then sub-pixel and sub-step localization.
 
-### Key Modules
-- `crates/corrmatch/src/bank/` - Compiled template assets and rotation banks (`CompileConfig`, `CompiledTemplate`)
-- `crates/corrmatch/src/search/` - Coarse-to-fine matching pipeline (`Matcher`, `MatchConfig`)
-- `crates/corrmatch/src/kernel/` - Score evaluation kernels (ZNCC, SSD with scalar/rayon variants)
-- `crates/corrmatch/src/image/` - `ImageView` (borrowed 2D view with stride), `ImagePyramid`
-- `crates/corrmatch/src/template/` - Template representation, rotation, and plans
-- `crates/corrmatch/src/refine/` - Subpixel (2D quadratic) and subangle (1D quadratic) refinement
-- `crates/corrmatch/src/lowlevel.rs` - Advanced building blocks for custom pipelines
+### Modules in `crates/corrmatch/src/`
+- `config.rs`, `bank/` (compiled templates, pose grids), `search/` (matcher)
+- `kernel/` - row kernels, window sums, scan for local maxima
+- `template/` - template, sampler (rotation and scale), plan (runs of pixels)
+- `image/` - views, owned images, pyramid, file loading
+- `pixel.rs` - sealed trait for `u8`, `u16`, `f32`
+- `lowlevel.rs` - building blocks for custom pipelines
 
-### Feature Flags
-- `rayon` - Parallel search execution (opt-in via `MatchConfig.parallel`)
-- `simd` - SIMD-accelerated kernels (planned)
-- `image-io` - File I/O via the `image` crate
-
-Default build must work with `--no-default-features`.
+### Feature flags
+None is on by default: `rayon`, `simd` (run-time CPU dispatch through
+`multiversion`), `image-io`, `serde`, `schemars`, `tracing`. The workspace
+dependency turns most of them on, so test the library alone with
+`cargo test -p corrmatch --no-default-features`.
 
 ## Coding Standards
 
@@ -73,5 +77,5 @@ Default build must work with `--no-default-features`.
 - Every public item must have rustdoc
 - Use `Result<T, CorrMatchError>` with `thiserror`
 - No allocations in hot loops unless justified
-- No `unsafe` outside `src/kernel/simd.rs`; any unsafe must be documented with invariants
-- Parallel search must remain deterministic (results identical to sequential)
+- No `unsafe`: the crate forbids it
+- Results must be bit-identical for any thread count and instruction set. Sum integers exactly, and add `f32` pixels in scan order

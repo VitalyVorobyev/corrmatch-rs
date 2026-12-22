@@ -1,10 +1,84 @@
-# CHANGELOG
+# Changelog
 
-## Unreleased
+## 0.3.0 - unreleased
 
-No entries yet. New changes are recorded here until the next version tag is cut.
+Finds more, reports more, and has a smaller API. The configuration changed
+incompatibly; see [Moving from 0.2](#moving-from-02).
 
----
+### Added
+
+- Scale search (`ScaleSearch`), from half to twice the template size.
+- Angle ranges (`RotationSearch::range`, narrowed per search by
+  `MatchConfig::angles`) and an image region (`MatchConfig::region`).
+- `u16` and `f32` pixels, next to `u8`. `io::load_gray16_image` loads files.
+- `Match` reports the template centre and the scale. `CompiledTemplate::outline`
+  returns the corners.
+- Python: `uint16` and `float32` arrays, any memory layout, and the GIL is
+  released during the search. The CLI is tested and also available as a library.
+
+### Changed
+
+- The pyramid is filtered with `[1 3 3 1]/8` instead of a 2×2 average, which
+  aliased. It stops at a shorter template side of 12 pixels (8 in 0.2.6), or when
+  the contrast is gone.
+- Scores of `u8` and `u16` images come from exact integer sums. Sequential,
+  parallel and vectorized searches return identical bits; before, they differed
+  by rounding.
+- SSD scores are the negative *mean* squared difference. The sum favoured
+  rotations that left fewer template pixels inside the canvas.
+- Finding nothing is no longer an error: `best_match` returns `None` and
+  `top_matches` an empty list.
+- `min_score` applies to the final score only. It used to drop good candidates at
+  coarse levels, where scores are lower.
+- `min_distance` replaces `nms_radius` and counts pixels of the full image. Six
+  pixels used to apply at every level, which is 192 pixels at level 5, and hid
+  neighbouring objects.
+- The `simd` feature selects code for the CPU at run time, instead of using
+  whatever the build targeted.
+
+### Fixed
+
+- Rotated templates are no longer cut off: 100×20 pixels at 90° kept only 20×20.
+- Some angle steps, such as 0.3°, skipped neighbouring angles through rounding.
+- The angle is refined to `min_step_deg` at any pyramid depth.
+- One strong peak could use up all candidates of an angle and hide other objects.
+- Python: Fortran-ordered arrays were read transposed, without an error.
+- An invalid rotation configuration is rejected when the template is compiled.
+
+### Removed
+
+- The kernel traits, scan functions and rotation banks in `lowlevel`. It now
+  offers `MaskedTemplate` and `rotate_bilinear_masked`.
+- `tools/viz_detect.py` and `tools/viz_case.sh`; use `corrmatch-viz --config`.
+
+### Moving from 0.2
+
+| 0.2 | 0.3 |
+|---|---|
+| `CompiledTemplate::compile_unrotated(&t, CompileConfigNoRot::default())` | `t.compile(&CompileConfig::default())` |
+| `CompiledTemplate::compile_rotated(&t, CompileConfig::default())` | `t.compile(&CompileConfig::default().with_rotation(RotationSearch::default()))` |
+| `MatchConfig::rotation = RotationMode::Enabled` | not needed: the compiled template decides |
+| `CompileConfig::{coarse_step_deg, min_step_deg}` | `RotationSearch::{coarse_step_deg, min_step_deg}` |
+| `CompileConfig::fill_value` | not needed: nothing is filled |
+| `Matcher::new(compiled).with_config(config)` | `Matcher::new(compiled, config)?`, which validates |
+| `Matcher::from_arc(arc)` | `Matcher::new(arc, config)?` |
+| `matcher.match_image(image)?` | `matcher.best_match(image)?`, an `Option` |
+| `matcher.match_image_topk(image, k)?` | `matcher.top_matches(image, k)?` |
+| `MatchConfig::min_score = f32::NEG_INFINITY` | `min_score: None` |
+| `MatchConfig::min_var_i` | `min_variance` |
+| `MatchConfig::nms_radius` | `min_distance`, in pixels of the full image |
+| `MatchConfig::{max_image_levels, per_angle_topk, angle_half_range_steps}` | not needed |
+| SSD threshold `s` | `s / number of template pixels` |
+
+- **Python:** `match_image` and `match_topk` became `best_match` and
+  `top_matches`; `compile_no_rotation()` became `compile()`; `rotation="enabled"`
+  became `CompileConfig(rotation=RotationSearch())`.
+- **CLI and npm:** `match.rotation: "enabled"` became `compile.rotation: {}`.
+  The CLI reads `top_k` and writes `matches`; the first entry is the former
+  `best`.
+- Results change slightly, so re-check stored scores and thresholds. Templates
+  around 32 pixels take longer, larger ones are faster; see
+  [performance](performance.md).
 
 ## 0.2.6 - 2026-12-22
 
@@ -37,6 +111,11 @@ No entries yet. New changes are recorded here until the next version tag is cut.
   with a JSON Schema of the request.
 - Optional `serde` and `schemars` features on `corrmatch`. A `min_score` of
   `NEG_INFINITY` is written as JSON `null`; unknown config fields are rejected.
+
+## 0.2.2 to 0.2.5 - 2026-08-10
+
+Release workflow fixes; no change to the library. The minimum supported Rust
+version is 1.91.
 
 ## 0.2.1 - 2026-08-10
 
@@ -110,8 +189,6 @@ Chore release: update dependencies
 - `TemplatePlan::t_prime()` (alias for `zero_mean()`) (F8).
 - `CompiledTemplate::compile` (alias for `compile_rotated`) (F10).
 - Dead `refine_to_finer_level` function in `search/refine.rs` (F9).
-
----
 
 ## 0.1.0 - 2026-01-31
 
