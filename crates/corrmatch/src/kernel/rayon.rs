@@ -7,6 +7,7 @@
 use crate::candidate::topk::{Peak, TopK};
 use crate::kernel::ScanParams;
 use crate::template::{SsdTemplatePlan, TemplatePlan};
+use crate::util::math::centered_sumsq;
 use crate::util::{CorrMatchError, CorrMatchResult};
 use crate::ImageView;
 use rayon::prelude::*;
@@ -49,7 +50,7 @@ pub fn zncc_unmasked_scan_full_par(
         return Ok(Vec::new());
     }
     let t_prime = tpl.zero_mean();
-    let n = (tpl_width * tpl_height) as f32;
+    let n = (tpl_width * tpl_height) as f64;
 
     // Parallel scan over rows
     let row_results: Vec<Vec<Peak>> = (0..=max_y)
@@ -58,22 +59,22 @@ pub fn zncc_unmasked_scan_full_par(
             let mut row_peaks = Vec::new();
             for x in 0..=max_x {
                 let mut dot = 0.0f32;
-                let mut sum_i = 0.0f32;
-                let mut sum_i2 = 0.0f32;
+                let mut sum_i = 0u64;
+                let mut sum_i2 = 0u64;
 
                 for ty in 0..tpl_height {
                     let img_row = image.row(y + ty).expect("row within bounds");
                     let base = ty * tpl_width;
                     for tx in 0..tpl_width {
                         let idx = base + tx;
-                        let value = img_row[x + tx] as f32;
-                        dot += t_prime[idx] * value;
-                        sum_i += value;
-                        sum_i2 += value * value;
+                        let value = img_row[x + tx];
+                        dot += t_prime[idx] * f32::from(value);
+                        sum_i += u64::from(value);
+                        sum_i2 += u64::from(value) * u64::from(value);
                     }
                 }
 
-                let var_i = sum_i2 - (sum_i * sum_i) / n;
+                let var_i = centered_sumsq(sum_i, sum_i2, n);
                 if var_i <= params.min_var_i {
                     continue;
                 }
