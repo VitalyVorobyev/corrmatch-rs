@@ -5,14 +5,12 @@
   "type": "object",
   "properties": {
     "compile": {
-      "description": "Template preparation. With rotation disabled only `max_levels` is used.",
+      "description": "Template preparation and the poses to search.",
       "$ref": "#/$defs/CompileConfig",
       "default": {
         "max_levels": 6,
-        "coarse_step_deg": 10.0,
-        "min_step_deg": 0.5,
-        "fill_value": 0,
-        "precompute_coarsest": true
+        "rotation": null,
+        "scale": null
       }
     },
     "match": {
@@ -20,16 +18,14 @@
       "$ref": "#/$defs/MatchConfig",
       "default": {
         "metric": "zncc",
-        "rotation": "disabled",
         "parallel": false,
-        "max_image_levels": 6,
+        "min_score": null,
+        "min_variance": 1e-8,
+        "min_distance": null,
+        "region": null,
+        "angles": null,
         "beam_width": 8,
-        "per_angle_topk": 3,
-        "nms_radius": 6,
-        "roi_radius": 8,
-        "angle_half_range_steps": 1,
-        "min_var_i": 1e-8,
-        "min_score": null
+        "roi_radius": 4
       }
     },
     "top_k": {
@@ -44,63 +40,142 @@
   "additionalProperties": false,
   "$defs": {
     "CompileConfig": {
-      "description": "Configuration for compiling template assets with rotation support.",
+      "description": "How a template is prepared, and which poses are searched.",
       "type": "object",
       "properties": {
         "max_levels": {
-          "description": "Upper bound on pyramid levels. Fewer are built when a coarser level\nwould leave the shorter template side under 8 px.",
+          "description": "Upper bound on pyramid levels. Fewer are used if the template would\nbecome smaller than 12 pixels or lose its contrast.",
           "type": "integer",
           "format": "uint",
           "minimum": 1,
           "default": 6
         },
+        "rotation": {
+          "description": "Rotations to search; `None` for upright templates only.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RotationSearch"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "scale": {
+          "description": "Scales to search; `None` for the original size only.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScaleSearch"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "RotationSearch": {
+      "description": "Range and resolution of the rotation search.",
+      "type": "object",
+      "properties": {
+        "range": {
+          "description": "Angles to search.",
+          "$ref": "#/$defs/AngleRange",
+          "default": {
+            "min_deg": -180.0,
+            "max_deg": 180.0
+          }
+        },
         "coarse_step_deg": {
-          "description": "Rotation step in degrees at the coarsest pyramid level. The step halves at\neach finer level, down to `min_step_deg`.",
+          "description": "Step at the coarsest pyramid level; halved at each finer level.",
           "type": "number",
           "format": "float",
           "default": 10.0,
-          "maximum": 360.0,
           "x-unit": "deg",
           "minimum": 0.1
         },
         "min_step_deg": {
-          "description": "Minimum rotation step in degrees across levels.",
+          "description": "Smallest step. The result is interpolated between steps.",
           "type": "number",
           "format": "float",
           "default": 0.5,
-          "maximum": 360.0,
           "x-unit": "deg",
           "minimum": 0.1
+        }
+      },
+      "additionalProperties": false
+    },
+    "AngleRange": {
+      "description": "Closed interval of angles in degrees.",
+      "type": "object",
+      "properties": {
+        "min_deg": {
+          "description": "First angle.",
+          "type": "number",
+          "format": "float",
+          "x-unit": "deg"
         },
-        "fill_value": {
-          "description": "Fill value used for out-of-bounds rotations.",
-          "type": "integer",
-          "format": "uint8",
-          "minimum": 0,
-          "maximum": 255,
-          "default": 0
+        "max_deg": {
+          "description": "Last angle, not less than `min_deg`.",
+          "type": "number",
+          "format": "float",
+          "x-unit": "deg"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "min_deg",
+        "max_deg"
+      ]
+    },
+    "ScaleSearch": {
+      "description": "Range and resolution of the scale search. A scale of 2 finds objects twice\nthe size of the template.",
+      "type": "object",
+      "properties": {
+        "min": {
+          "description": "Smallest scale, at least 0.5.",
+          "type": "number",
+          "format": "float",
+          "minimum": 0.5,
+          "maximum": 2.0,
+          "default": 0.8
         },
-        "precompute_coarsest": {
-          "description": "Precompute all rotations for the coarsest level.",
-          "type": "boolean",
-          "default": true
+        "max": {
+          "description": "Largest scale, at most 2.",
+          "type": "number",
+          "format": "float",
+          "minimum": 0.5,
+          "maximum": 2.0,
+          "default": 1.2
+        },
+        "coarse_step": {
+          "description": "Step at the coarsest pyramid level; halved at each finer level.",
+          "type": "number",
+          "format": "float",
+          "default": 0.1,
+          "minimum": 0.001
+        },
+        "min_step": {
+          "description": "Smallest step. The result is interpolated between steps.",
+          "type": "number",
+          "format": "float",
+          "default": 0.01,
+          "minimum": 0.001
         }
       },
       "additionalProperties": false
     },
     "MatchConfig": {
-      "description": "Configuration for the coarse-to-fine matcher pipeline.",
+      "description": "How images are searched.",
       "type": "object",
       "properties": {
         "metric": {
-          "description": "Matching metric to use.",
+          "description": "Matching metric.",
           "$ref": "#/$defs/Metric",
           "default": "zncc"
-        },
-        "rotation": {
-          "description": "Whether rotation search is enabled.",
-          "$ref": "#/$defs/RotationMode",
-          "default": "disabled"
         },
         "parallel": {
           "description": "Must be false: the WebAssembly build has no threads.",
@@ -108,100 +183,126 @@
           "default": false,
           "const": false
         },
-        "max_image_levels": {
-          "description": "Upper bound on pyramid levels to search. The search never goes deeper\nthan the compiled template, whose shorter side stays at least 8 px.",
-          "type": "integer",
-          "format": "uint",
-          "minimum": 1,
-          "default": 6
-        },
-        "beam_width": {
-          "description": "Beam width kept per level after merge and NMS.",
-          "type": "integer",
-          "format": "uint",
-          "minimum": 1,
-          "default": 8,
-          "maximum": 1024
-        },
-        "per_angle_topk": {
-          "description": "Top-M peaks kept per angle (a single angle when rotation is disabled).",
-          "type": "integer",
-          "format": "uint",
-          "minimum": 1,
-          "default": 3,
-          "maximum": 4096
-        },
-        "nms_radius": {
-          "description": "Spatial NMS radius in pixels for the current level.",
-          "type": "integer",
-          "format": "uint",
-          "minimum": 0,
-          "default": 6,
-          "x-unit": "px"
-        },
-        "roi_radius": {
-          "description": "Refinement ROI radius in pixels for the current level.",
-          "type": "integer",
-          "format": "uint",
-          "minimum": 0,
-          "default": 8,
-          "x-unit": "px"
-        },
-        "angle_half_range_steps": {
-          "description": "Angle neighborhood half-range in multiples of the grid step.\n\nIgnored when rotation is disabled.",
-          "type": "integer",
-          "format": "uint",
-          "minimum": 0,
-          "default": 1,
-          "maximum": 64
-        },
-        "min_var_i": {
-          "description": "Minimum variance for image patches.\n\nIgnored for SSD.",
-          "type": "number",
-          "format": "float",
-          "minimum": 0.0,
-          "default": 1e-8
-        },
         "min_score": {
-          "description": "Minimum score, applied at every pyramid level; `null` in JSON\n(`NEG_INFINITY`) disables it.",
+          "description": "Matches scoring below this are dropped. Applied to the full-resolution\nscore only, so it does not affect the coarse search.",
           "type": [
             "number",
             "null"
           ],
           "format": "float",
           "default": null
+        },
+        "min_variance": {
+          "description": "Image windows whose grey-level variance is not above this value are\nskipped. Raise it to ignore flat, noisy background. ZNCC only.",
+          "type": "number",
+          "format": "float",
+          "minimum": 0.0,
+          "default": 1e-8
+        },
+        "min_distance": {
+          "description": "Matches at most this far apart, along both axes, are the same object:\nthe better one is kept. `None` means a quarter of the shorter template\nside.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0,
+          "default": null,
+          "x-unit": "px"
+        },
+        "region": {
+          "description": "Search only this part of the image. Matches lie completely inside it.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Region"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "angles": {
+          "description": "Search only these angles, out of those the template was compiled for.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AngleRange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "beam_width": {
+          "description": "Candidates followed from one pyramid level to the next. The coarsest\nlevel, where scores are least reliable, passes on four times as many.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1,
+          "default": 8,
+          "maximum": 1024
+        },
+        "roi_radius": {
+          "description": "How far, in pixels of the finer level, to search around a candidate.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1,
+          "default": 4,
+          "x-unit": "px"
         }
       },
       "additionalProperties": false
     },
     "Metric": {
-      "description": "Matching metric selector.",
+      "description": "Matching metric.",
       "oneOf": [
         {
-          "description": "Zero-mean normalized cross-correlation (higher is better, roughly [-1, 1]).",
+          "description": "Zero-mean normalized cross-correlation, in `[-1, 1]`. Invariant to\nlinear brightness and contrast changes.",
           "type": "string",
           "const": "zncc"
         },
         {
-          "description": "Sum of squared differences (reported as negative SSE, higher is better).",
+          "description": "Negative mean squared difference per template pixel; 0 is a perfect match.",
           "type": "string",
           "const": "ssd"
         }
       ]
     },
-    "RotationMode": {
-      "description": "Controls whether rotation is searched.",
-      "oneOf": [
-        {
-          "description": "Skip rotation and use the unmasked fast path.",
-          "type": "string",
-          "const": "disabled"
+    "Region": {
+      "description": "Rectangle in image pixels.",
+      "type": "object",
+      "properties": {
+        "x": {
+          "description": "Left column.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
         },
-        {
-          "description": "Enable rotation search using masked kernels.",
-          "type": "string",
-          "const": "enabled"
+        "y": {
+          "description": "Top row.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "width": {
+          "description": "Width in pixels.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1
+        },
+        "height": {
+          "description": "Height in pixels.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1
         }
+      },
+      "additionalProperties": false,
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height"
       ]
     }
   }

@@ -1,26 +1,15 @@
 {
-  "image_path": "synthetic_cases/clean_translation/image.png",
-  "template_path": "synthetic_cases/clean_translation/template.png",
-  "output_path": "clean_translation_result.json",
-  "topk": 3,
+  "image_path": "synthetic_cases/rotation_fine_22_5deg/image.png",
+  "template_path": "synthetic_cases/rotation_fine_22_5deg/template.png",
+  "top_k": 3,
   "compile": {
-    "max_levels": 3,
-    "coarse_step_deg": 30.0,
-    "min_step_deg": 7.5,
-    "fill_value": 0,
-    "precompute_coarsest": true
+    "rotation": {
+      "range": { "min_deg": -45.0, "max_deg": 45.0 }
+    }
   },
   "match": {
     "metric": "zncc",
-    "rotation": "enabled",
-    "parallel": false,
-    "max_image_levels": 5,
-    "beam_width": 4,
-    "per_angle_topk": 3,
-    "nms_radius": 6,
-    "roi_radius": 2,
-    "angle_half_range_steps": 1,
-    "min_var_i": 100,
-    "min_score": 0.65
+    "min_score": 0.7,
+    "parallel": true
   }
 }

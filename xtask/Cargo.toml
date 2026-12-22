@@ -7,6 +7,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+corrmatch-cli = { path = "../crates/corrmatch-cli", features = ["schemars"] }
 corrmatch-wasm = { path = "../crates/corrmatch-wasm", features = ["schemars"] }
 serde_json.workspace = true
 # Exact pin: the committed schema is compared byte-for-byte in CI, so a

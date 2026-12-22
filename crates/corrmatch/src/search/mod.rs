@@ -1,541 +1,468 @@
-//! Search strategies for locating template matches.
+//! Coarse-to-fine matching.
 //!
-//! The scan module provides baseline scalar ZNCC evaluation helpers.
+//! The coarsest pyramid level is searched exhaustively over position and pose.
+//! The best local maxima are then followed down the pyramid, each time
+//! searching a small neighbourhood, and localized to a fraction of a pixel at
+//! full resolution.
 
-mod coarse;
+pub(crate) mod candidates;
 mod refine;
-pub(crate) mod scan;
 
-use crate::bank::CompiledTemplate;
-use crate::image::integral::IntegralImages;
-use crate::image::pyramid::ImagePyramid;
-use crate::search::coarse::{
-    coarse_search_level, coarse_search_level_unmasked, coarse_search_level_unmasked_zncc_integral,
-};
-#[cfg(feature = "rayon")]
-use crate::search::coarse::{coarse_search_level_par, coarse_search_level_unmasked_par};
-use crate::search::refine::{
-    refine_final_match, refine_final_match_unmasked, refine_to_finer_level_batch,
-    refine_to_finer_level_unmasked, refine_to_finer_level_unmasked_zncc_integral, Candidate,
-};
-#[cfg(feature = "rayon")]
-use crate::search::refine::{refine_to_finer_level_par, refine_to_finer_level_unmasked_par};
-use crate::util::{CorrMatchError, CorrMatchResult};
-use crate::ImageView;
+use crate::bank::{CompiledTemplate, PoseIndex};
+use crate::config::MatchConfig;
+use crate::image::pyramid::Pyramid;
+use crate::image::ImageView;
+use crate::kernel::scan::{Placements, ScoreParams, Scorer};
+use crate::kernel::window::WindowSums;
+use crate::pixel::Pixel;
+use crate::search::candidates::{suppress, Candidate, TopK};
+use crate::search::refine::peak_offset;
+use crate::template::plan::TemplatePlan;
+use crate::template::sampler::Pose;
+use crate::util::math::wrap_deg;
+use crate::util::{par, CorrMatchError, CorrMatchResult};
 use std::sync::Arc;
 
-/// Matching metric selector.
+/// Rows per task when a single pose is scanned in parallel.
+const ROWS_PER_TASK: usize = 16;
+
+/// The coarsest level keeps this many times `beam_width` candidates.
+///
+/// Fine patterns lose most of their contrast there, and their score depends on
+/// how the object falls on the coarse pixel grid. The true position can then
+/// rank behind dozens of others, but one level finer it is back on top.
+const COARSE_BEAM_FACTOR: usize = 4;
+
+/// Local maxima kept per pose when following a candidate to a finer level.
+const PEAKS_PER_POSE: usize = 4;
+
+/// A located template.
+///
+/// Coordinates are in pixels with pixel centres at integers, so the centre of a
+/// `w` pixel wide object whose first column is 0 is `(w - 1) / 2`.
 #[non_exhaustive]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
-pub enum Metric {
-    /// Zero-mean normalized cross-correlation (higher is better, roughly [-1, 1]).
-    Zncc,
-    /// Sum of squared differences (reported as negative SSE, higher is better).
-    Ssd,
-}
-
-/// Controls whether rotation is searched.
-#[non_exhaustive]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
-pub enum RotationMode {
-    /// Skip rotation and use the unmasked fast path.
-    Disabled,
-    /// Enable rotation search using masked kernels.
-    Enabled,
-}
-
-/// Configuration for the coarse-to-fine matcher pipeline.
-#[non_exhaustive]
-#[derive(Clone, Debug)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "serde", serde(default, deny_unknown_fields))]
-pub struct MatchConfig {
-    /// Matching metric to use.
-    pub metric: Metric,
-    /// Whether rotation search is enabled.
-    pub rotation: RotationMode,
-    /// Enables parallel search when the `rayon` feature is available.
-    ///
-    /// Without the `rayon` feature, `true` is rejected with
-    /// [`CorrMatchError::ParallelUnavailable`].
-    pub parallel: bool,
-    /// Upper bound on pyramid levels to search. The search never goes deeper
-    /// than the compiled template, whose shorter side stays at least 8 px.
-    #[cfg_attr(feature = "schemars", schemars(range(min = 1)))]
-    pub max_image_levels: usize,
-    /// Beam width kept per level after merge and NMS.
-    #[cfg_attr(feature = "schemars", schemars(range(min = 1)))]
-    pub beam_width: usize,
-    /// Top-M peaks kept per angle (a single angle when rotation is disabled).
-    #[cfg_attr(feature = "schemars", schemars(range(min = 1)))]
-    pub per_angle_topk: usize,
-    /// Spatial NMS radius in pixels for the current level.
-    #[cfg_attr(feature = "schemars", schemars(extend("x-unit" = "px")))]
-    pub nms_radius: usize,
-    /// Refinement ROI radius in pixels for the current level.
-    #[cfg_attr(feature = "schemars", schemars(extend("x-unit" = "px")))]
-    pub roi_radius: usize,
-    /// Angle neighborhood half-range in multiples of the grid step.
-    ///
-    /// Ignored when rotation is disabled.
-    pub angle_half_range_steps: usize,
-    /// Minimum variance for image patches.
-    ///
-    /// Ignored for SSD.
-    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0)))]
-    pub min_var_i: f32,
-    /// Minimum score, applied at every pyramid level; `null` in JSON
-    /// (`NEG_INFINITY`) disables it.
-    #[cfg_attr(feature = "serde", serde(with = "min_score_serde"))]
-    #[cfg_attr(feature = "schemars", schemars(with = "Option<f32>"))]
-    pub min_score: f32,
-}
-
-/// JSON has no infinity, so the default `min_score` (`NEG_INFINITY`, meaning
-/// "no threshold") is written as `null` and read back from `null`.
-#[cfg(feature = "serde")]
-mod min_score_serde {
-    use serde::{Deserialize, Deserializer, Serializer};
-
-    pub(super) fn serialize<S: Serializer>(value: &f32, serializer: S) -> Result<S::Ok, S::Error> {
-        if *value == f32::NEG_INFINITY {
-            serializer.serialize_none()
-        } else {
-            serializer.serialize_f32(*value)
-        }
-    }
-
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f32, D::Error> {
-        Ok(Option::<f32>::deserialize(deserializer)?.unwrap_or(f32::NEG_INFINITY))
-    }
-}
-
-impl Default for MatchConfig {
-    fn default() -> Self {
-        Self {
-            metric: Metric::Zncc,
-            rotation: RotationMode::Disabled,
-            parallel: false,
-            max_image_levels: 6,
-            beam_width: 8,
-            per_angle_topk: 3,
-            nms_radius: 6,
-            roi_radius: 8,
-            angle_half_range_steps: 1,
-            min_var_i: 1e-8,
-            min_score: f32::NEG_INFINITY,
-        }
-    }
-}
-
-impl MatchConfig {
-    /// Validates the configuration, returning an error if any parameter is invalid.
-    pub fn validate(&self) -> CorrMatchResult<()> {
-        if self.beam_width == 0 {
-            return Err(CorrMatchError::InvalidConfig {
-                reason: "beam_width must be at least 1",
-            });
-        }
-        if self.per_angle_topk == 0 {
-            return Err(CorrMatchError::InvalidConfig {
-                reason: "per_angle_topk must be at least 1",
-            });
-        }
-        if self.max_image_levels == 0 {
-            return Err(CorrMatchError::InvalidConfig {
-                reason: "max_image_levels must be at least 1",
-            });
-        }
-        if !self.min_var_i.is_finite() || self.min_var_i < 0.0 {
-            return Err(CorrMatchError::InvalidConfig {
-                reason: "min_var_i must be a non-negative finite value",
-            });
-        }
-        if !self.min_score.is_finite() && self.min_score != f32::NEG_INFINITY {
-            return Err(CorrMatchError::InvalidConfig {
-                reason: "min_score must be finite or NEG_INFINITY",
-            });
-        }
-        #[cfg(not(feature = "rayon"))]
-        if self.parallel {
-            return Err(CorrMatchError::ParallelUnavailable);
-        }
-        Ok(())
-    }
-
-    pub(crate) fn use_parallel(&self) -> bool {
-        self.parallel && cfg!(feature = "rayon")
-    }
-}
-
-/// Match result for the finest pyramid level.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct Match {
-    /// Refined top-left x coordinate of the template placement (level 0).
+    /// Column of the template centre.
+    pub center_x: f32,
+    /// Row of the template centre.
+    pub center_y: f32,
+    /// Column of the template's top-left pixel, ignoring rotation and scale:
+    /// `center_x - (template_width - 1) / 2`.
     pub x: f32,
-    /// Refined top-left y coordinate of the template placement (level 0).
+    /// Row of the template's top-left pixel, ignoring rotation and scale:
+    /// `center_y - (template_height - 1) / 2`.
     pub y: f32,
-    /// Estimated rotation angle in degrees.
+    /// Rotation about the centre in `[-180, 180)` degrees. Positive angles turn
+    /// +x towards +y, clockwise on screen.
     pub angle_deg: f32,
-    /// Score for the chosen metric (ZNCC in [-1, 1], SSD as negative SSE).
+    /// Size of the object relative to the template.
+    pub scale: f32,
+    /// Score, higher is better; see [`Metric`](crate::Metric).
     pub score: f32,
 }
 
-/// Matcher that runs coarse-to-fine search using a compiled template.
-pub struct Matcher {
-    compiled: Arc<CompiledTemplate>,
+/// Finds a compiled template in images.
+#[derive(Clone, Debug)]
+pub struct Matcher<P = u8> {
+    compiled: Arc<CompiledTemplate<P>>,
     cfg: MatchConfig,
 }
 
-impl Matcher {
-    /// Creates a matcher with default configuration.
+impl<P: Pixel> Matcher<P> {
+    /// Creates a matcher.
     ///
-    /// Ownership of the compiled template is transferred. Use
-    /// [`Matcher::from_arc`] to share a compiled template across multiple
-    /// matchers without recompiling.
-    pub fn new(compiled: CompiledTemplate) -> Self {
-        Self {
-            compiled: Arc::new(compiled),
-            cfg: MatchConfig::default(),
-        }
-    }
-
-    /// Creates a matcher from a shared compiled template.
-    ///
-    /// Cloning the `Arc` is cheap; the compiled template assets are not
-    /// duplicated. This allows constructing multiple matchers with different
-    /// [`MatchConfig`]s from a single compiled template.
-    pub fn from_arc(compiled: Arc<CompiledTemplate>) -> Self {
-        Self {
-            compiled,
-            cfg: MatchConfig::default(),
-        }
-    }
-
-    /// Replaces the matcher configuration.
-    ///
-    /// Use `try_with_config` for validation of the configuration.
-    pub fn with_config(mut self, cfg: MatchConfig) -> Self {
-        self.cfg = cfg;
-        self
-    }
-
-    /// Replaces the matcher configuration with validation.
-    ///
-    /// Returns an error if the configuration is invalid.
-    pub fn try_with_config(mut self, cfg: MatchConfig) -> CorrMatchResult<Self> {
+    /// Pass an `Arc<CompiledTemplate>` to share one compiled template between
+    /// several matchers. Returns an error if the configuration is invalid.
+    pub fn new(
+        compiled: impl Into<Arc<CompiledTemplate<P>>>,
+        cfg: MatchConfig,
+    ) -> CorrMatchResult<Self> {
         cfg.validate()?;
-        self.cfg = cfg;
-        Ok(self)
+        Ok(Self {
+            compiled: compiled.into(),
+            cfg,
+        })
     }
 
-    /// Matches a template against an image and returns the best candidate.
+    /// Returns the compiled template.
+    pub fn template(&self) -> &Arc<CompiledTemplate<P>> {
+        &self.compiled
+    }
+
+    /// Returns the configuration.
+    pub fn config(&self) -> &MatchConfig {
+        &self.cfg
+    }
+
+    /// Returns the best match.
     ///
-    /// When rotation is disabled, angle-related settings are ignored.
-    pub fn match_image(&self, image: ImageView<'_, u8>) -> CorrMatchResult<Match> {
+    /// `None` means that nothing reached `min_score`, that the template does
+    /// not fit into the image or region, or that every window is flat.
+    pub fn best_match(&self, image: ImageView<'_, P>) -> CorrMatchResult<Option<Match>> {
+        Ok(self.top_matches(image, 1)?.pop())
+    }
+
+    /// Returns up to `k` matches, best first.
+    ///
+    /// Returns an error if the configured region exceeds the image or an `f32`
+    /// image contains NaN or infinity.
+    pub fn top_matches(&self, image: ImageView<'_, P>, k: usize) -> CorrMatchResult<Vec<Match>> {
         let _span = trace_span!(
             "match_image",
             width = image.width(),
             height = image.height()
         )
         .entered();
-
-        self.cfg.validate()?;
-        let seeds = self.match_candidates(image)?;
-        let best = seeds[0];
-        let refined = match self.cfg.rotation {
-            RotationMode::Enabled => refine_final_match(image, &self.compiled, 0, best, &self.cfg),
-            RotationMode::Disabled => {
-                refine_final_match_unmasked(image, &self.compiled, 0, best, &self.cfg)
-            }
+        let (image, offset) = match self.cfg.region {
+            Some(r) => (image.roi(r.x, r.y, r.width, r.height)?, (r.x, r.y)),
+            None => (image, (0, 0)),
         };
-        Ok(refined.unwrap_or(Match {
-            x: best.x as f32,
-            y: best.y as f32,
-            angle_deg: best.angle_deg,
-            score: best.score,
-        }))
-    }
-
-    /// Matches a template against an image and returns up to `k` best candidates.
-    ///
-    /// Results are returned in descending score order and include the same
-    /// refinement steps as `match_image`.
-    pub fn match_image_topk(
-        &self,
-        image: ImageView<'_, u8>,
-        k: usize,
-    ) -> CorrMatchResult<Vec<Match>> {
-        self.cfg.validate()?;
+        if !image.is_finite() {
+            return Err(CorrMatchError::NonFinitePixel);
+        }
         if k == 0 {
             return Ok(Vec::new());
         }
 
-        // For top-k queries, we may need to keep more coarse candidates than the
-        // default config provides, otherwise the early TopK buffer can be
-        // dominated by a single broad peak and miss other true instances.
-        let search_cfg = self.cfg_for_topk(k);
-        let seeds = self.match_candidates_with_cfg(image, &search_cfg)?;
-
-        let mut out = Vec::with_capacity(seeds.len());
-        for cand in seeds {
-            let refined = match search_cfg.rotation {
-                RotationMode::Enabled => {
-                    refine_final_match(image, &self.compiled, 0, cand, &search_cfg)
-                }
-                RotationMode::Disabled => {
-                    refine_final_match_unmasked(image, &self.compiled, 0, cand, &search_cfg)
-                }
-            };
-            out.push(refined.unwrap_or(Match {
-                x: cand.x as f32,
-                y: cand.y as f32,
-                angle_deg: cand.angle_deg,
-                score: cand.score,
-            }));
-        }
-
-        out.sort_by(|a, b| {
-            b.score
-                .partial_cmp(&a.score)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-        if out.len() > k {
-            out.truncate(k);
-        }
-        Ok(out)
-    }
-
-    fn match_candidates(&self, image: ImageView<'_, u8>) -> CorrMatchResult<Vec<Candidate>> {
-        self.match_candidates_with_cfg(image, &self.cfg)
-    }
-
-    fn cfg_for_topk(&self, k: usize) -> MatchConfig {
-        if k <= 1 {
-            return self.cfg.clone();
-        }
-
-        let mut cfg = self.cfg.clone();
-        cfg.beam_width = cfg.beam_width.max(k);
-
-        // Oversample top-k per angle so that after NMS we still retain multiple
-        // distinct peaks. Rotation-disabled uses a single angle, so we can be
-        // more aggressive without blowing up work across angles.
-        let oversample = match cfg.rotation {
-            RotationMode::Disabled => 8,
-            RotationMode::Enabled => 4,
+        let shorter = self.compiled.width().min(self.compiled.height());
+        let search = Search {
+            compiled: &self.compiled,
+            pyramid: Pyramid::build(image, self.compiled.num_levels()),
+            cfg: &self.cfg,
+            min_distance: self.cfg.min_distance.unwrap_or(shorter / 4),
+            beam: self.cfg.beam_width.max(k),
         };
-        cfg.per_angle_topk = cfg
-            .per_angle_topk
-            .max(cfg.beam_width.saturating_mul(oversample));
-        cfg
-    }
-
-    fn match_candidates_with_cfg(
-        &self,
-        image: ImageView<'_, u8>,
-        cfg: &MatchConfig,
-    ) -> CorrMatchResult<Vec<Candidate>> {
-        if !self.compiled.is_rotated() && cfg.rotation == RotationMode::Enabled {
-            return Err(CorrMatchError::RotationUnavailable {
-                reason: "rotation enabled but template compiled without angle banks",
-            });
-        }
-
-        let use_parallel = cfg.use_parallel();
-        let pyramid = ImagePyramid::build_u8(image, cfg.max_image_levels)?;
-        let num_levels = pyramid.levels().len().min(self.compiled.num_levels());
-
-        let _span = trace_span!(
-            "coarse_to_fine",
-            levels = num_levels,
-            parallel = use_parallel
-        )
-        .entered();
-        if num_levels == 0 {
-            return Err(CorrMatchError::InvalidDimensions {
-                width: image.width(),
-                height: image.height(),
-            });
-        }
-
-        let use_integral =
-            !use_parallel && cfg.rotation == RotationMode::Disabled && cfg.metric == Metric::Zncc;
-        let integrals = if use_integral {
-            let mut out = Vec::with_capacity(num_levels);
-            for level in 0..num_levels {
-                let view = pyramid
-                    .level(level)
-                    .ok_or(CorrMatchError::IndexOutOfBounds {
-                        index: level,
-                        len: pyramid.levels().len(),
-                        context: "image level",
-                    })?;
-                out.push(IntegralImages::from_u8(view)?);
-            }
-            Some(out)
-        } else {
-            None
-        };
-
-        let coarsest = num_levels - 1;
-        let coarse_view = pyramid
-            .level(coarsest)
-            .ok_or(CorrMatchError::IndexOutOfBounds {
-                index: coarsest,
-                len: pyramid.levels().len(),
-                context: "image level",
-            })?;
-        let mut seeds = match cfg.rotation {
-            RotationMode::Enabled => {
-                if use_parallel {
-                    #[cfg(feature = "rayon")]
-                    {
-                        coarse_search_level_par(coarse_view, &self.compiled, coarsest, cfg)?
-                    }
-                    #[cfg(not(feature = "rayon"))]
-                    {
-                        coarse_search_level(coarse_view, &self.compiled, coarsest, cfg)?
-                    }
-                } else {
-                    coarse_search_level(coarse_view, &self.compiled, coarsest, cfg)?
-                }
-            }
-            RotationMode::Disabled => {
-                if use_parallel {
-                    #[cfg(feature = "rayon")]
-                    {
-                        coarse_search_level_unmasked_par(
-                            coarse_view,
-                            &self.compiled,
-                            coarsest,
-                            cfg,
-                        )?
-                    }
-                    #[cfg(not(feature = "rayon"))]
-                    {
-                        coarse_search_level_unmasked(coarse_view, &self.compiled, coarsest, cfg)?
-                    }
-                } else if use_integral {
-                    let integrals = integrals
-                        .as_ref()
-                        .expect("integrals built for unmasked ZNCC");
-                    coarse_search_level_unmasked_zncc_integral(
-                        coarse_view,
-                        &self.compiled,
-                        coarsest,
-                        cfg,
-                        &integrals[coarsest],
-                    )?
-                } else {
-                    coarse_search_level_unmasked(coarse_view, &self.compiled, coarsest, cfg)?
-                }
-            }
-        };
-        if seeds.is_empty() {
-            return Err(CorrMatchError::NoCandidates {
-                reason: "no coarse candidates",
-            });
-        }
-
+        let coarsest = search.pyramid.num_levels() - 1;
+        let mut candidates = search.coarse(coarsest);
+        trace_event!("coarse_candidates", count = candidates.len());
         for level in (0..coarsest).rev() {
-            let level_view = pyramid
-                .level(level)
-                .ok_or(CorrMatchError::IndexOutOfBounds {
-                    index: level,
-                    len: pyramid.levels().len(),
-                    context: "image level",
-                })?;
-            seeds = match cfg.rotation {
-                RotationMode::Enabled => {
-                    if use_parallel {
-                        #[cfg(feature = "rayon")]
-                        {
-                            refine_to_finer_level_par(
-                                level_view,
-                                &self.compiled,
-                                level,
-                                &seeds,
-                                cfg,
-                            )?
-                        }
-                        #[cfg(not(feature = "rayon"))]
-                        {
-                            // Use batch processing for cache locality in sequential mode
-                            refine_to_finer_level_batch(
-                                level_view,
-                                &self.compiled,
-                                level,
-                                &seeds,
-                                cfg,
-                            )?
-                        }
-                    } else {
-                        // Use batch processing for cache locality
-                        refine_to_finer_level_batch(level_view, &self.compiled, level, &seeds, cfg)?
-                    }
-                }
-                RotationMode::Disabled => {
-                    if use_parallel {
-                        #[cfg(feature = "rayon")]
-                        {
-                            refine_to_finer_level_unmasked_par(
-                                level_view,
-                                &self.compiled,
-                                level,
-                                &seeds,
-                                cfg,
-                            )?
-                        }
-                        #[cfg(not(feature = "rayon"))]
-                        {
-                            refine_to_finer_level_unmasked(
-                                level_view,
-                                &self.compiled,
-                                level,
-                                &seeds,
-                                cfg,
-                            )?
-                        }
-                    } else if use_integral {
-                        let integrals = integrals
-                            .as_ref()
-                            .expect("integrals built for unmasked ZNCC");
-                        refine_to_finer_level_unmasked_zncc_integral(
-                            level_view,
-                            &self.compiled,
-                            level,
-                            &seeds,
-                            cfg,
-                            &integrals[level],
-                        )?
-                    } else {
-                        refine_to_finer_level_unmasked(
-                            level_view,
-                            &self.compiled,
-                            level,
-                            &seeds,
-                            cfg,
-                        )?
-                    }
-                }
+            candidates = search.descend(level, &candidates);
+            trace_event!("refined_candidates", count = candidates.len());
+        }
+        candidates.truncate(k);
+        let mut found = par::map(self.cfg.parallel, candidates, |c| {
+            search.localize(c, offset)
+        });
+        if let Some(min_score) = self.cfg.min_score {
+            found.retain(|m| m.score >= min_score);
+        }
+        // Refinement can change the order; the sort is stable.
+        found.sort_by(|a, b| b.score.total_cmp(&a.score));
+        Ok(found)
+    }
+}
+
+/// State shared by all stages of one search.
+struct Search<'a, P: Pixel> {
+    compiled: &'a CompiledTemplate<P>,
+    pyramid: Pyramid<'a, P>,
+    cfg: &'a MatchConfig,
+    /// Suppression distance at full resolution.
+    min_distance: usize,
+    beam: usize,
+}
+
+/// Inclusive range of anchor positions.
+#[derive(Clone, Copy, Debug)]
+struct Anchors {
+    x: (i32, i32),
+    y: (i32, i32),
+}
+
+impl Anchors {
+    fn around(x: i32, y: i32, radius: i32) -> Self {
+        Self {
+            x: (x - radius, x + radius),
+            y: (y - radius, y + radius),
+        }
+    }
+
+    /// Restricts the anchors to placements of `plan` inside the image.
+    fn placements<P: Pixel>(
+        &self,
+        plan: &TemplatePlan<P>,
+        image: &ImageView<'_, P>,
+    ) -> Option<Placements> {
+        let axis = |(low, high): (i32, i32), origin: i32, size: usize, limit: usize| {
+            let max = i32::try_from(limit.checked_sub(size)?).unwrap_or(i32::MAX);
+            let low = low.saturating_add(origin).max(0);
+            let high = high.saturating_add(origin).min(max);
+            (low <= high).then_some((low as usize, high as usize))
+        };
+        let (x0, x1) = axis(self.x, plan.origin().0, plan.width(), image.width())?;
+        let (y0, y1) = axis(self.y, plan.origin().1, plan.height(), image.height())?;
+        Some(Placements { x0, y0, x1, y1 })
+    }
+}
+
+/// A rendered pose with the placements to score.
+struct Task<P> {
+    pose: PoseIndex,
+    plan: Arc<TemplatePlan<P>>,
+    area: Placements,
+}
+
+impl<P: Pixel> Search<'_, P> {
+    fn params(&self) -> ScoreParams {
+        ScoreParams {
+            metric: self.cfg.metric,
+            min_variance: f64::from(self.cfg.min_variance),
+        }
+    }
+
+    /// Suppression radius in pixels of a level.
+    ///
+    /// Coarse positions are rounded, so two objects can look one pixel closer
+    /// than they are. Only the finest level decides at the exact distance.
+    fn radius(&self, level: usize) -> u32 {
+        let distance = u32::try_from(self.min_distance).unwrap_or(u32::MAX);
+        match level {
+            0 => distance,
+            _ => (distance >> level).saturating_sub(1).max(1),
+        }
+    }
+
+    fn task(&self, level: usize, pose: PoseIndex, anchors: Anchors) -> Option<Task<P>> {
+        let plan = self.compiled.plan(level, pose)?;
+        let area = anchors.placements(&plan, &self.pyramid.level(level))?;
+        Some(Task { pose, plan, area })
+    }
+
+    /// Collects the best local maxima of one task in rows `y0..=y1`.
+    fn scan(
+        &self,
+        image: ImageView<'_, P>,
+        sums: &WindowSums<P>,
+        task: &Task<P>,
+        rows: (usize, usize),
+        k: usize,
+    ) -> Vec<Candidate> {
+        let mut best = TopK::new(k);
+        let origin = task.plan.origin();
+        let scorer = Scorer {
+            image,
+            sums,
+            plan: &task.plan,
+            params: self.params(),
+        };
+        scorer.local_maxima(task.area, rows, |x, y, score| {
+            best.push(Candidate {
+                x: x as i32 - origin.0,
+                y: y as i32 - origin.1,
+                pose: task.pose,
+                score,
+            });
+        });
+        best.into_vec()
+    }
+
+    /// Exhaustive search at the coarsest level.
+    fn coarse(&self, level: usize) -> Vec<Candidate> {
+        let image = self.pyramid.level(level);
+        let everywhere = Anchors {
+            x: (i32::MIN, i32::MAX),
+            y: (i32::MIN, i32::MAX),
+        };
+        let parallel = self.cfg.parallel;
+        let beam = self.beam.saturating_mul(COARSE_BEAM_FACTOR);
+        let poses = self.compiled.poses(level, self.cfg.angles);
+        let _span = trace_span!("coarse_search", level = level, poses = poses.len()).entered();
+        let size = (image.width(), image.height());
+
+        let found = if let [pose] = poses[..] {
+            // Split the rows of the only pose instead.
+            let Some(task) = self.task(level, pose, everywhere) else {
+                return Vec::new();
             };
-            if seeds.is_empty() {
-                return Err(CorrMatchError::NoCandidates {
-                    reason: "no candidates after refinement",
-                });
+            let sums = WindowSums::build(image, (0, 0), size, task.plan.is_rectangle());
+            let blocks = (task.area.y0..=task.area.y1)
+                .step_by(ROWS_PER_TASK)
+                .map(|y0| (y0, (y0 + ROWS_PER_TASK - 1).min(task.area.y1)))
+                .collect();
+            par::map(parallel, blocks, |rows| {
+                self.scan(image, &sums, &task, rows, beam)
+            })
+        } else {
+            let sums = WindowSums::build(image, (0, 0), size, false);
+            par::map(parallel, poses, |pose| {
+                self.task(level, pose, everywhere)
+                    .map_or_else(Vec::new, |task| {
+                        let rows = (task.area.y0, task.area.y1);
+                        self.scan(image, &sums, &task, rows, beam)
+                    })
+            })
+        };
+        suppress(found.concat(), self.radius(level), beam)
+    }
+
+    /// Follows candidates from level `level + 1` to `level`.
+    fn descend(&self, level: usize, previous: &[Candidate]) -> Vec<Candidate> {
+        let _span =
+            trace_span!("refine_level", level = level, candidates = previous.len()).entered();
+        let radius = self.cfg.roi_radius.min(1 << 20) as i32;
+        let found = par::map(self.cfg.parallel, previous.to_vec(), |candidate| {
+            let (x, y) = self.project(level, &candidate);
+            let poses = self.compiled.finer_poses(level, candidate.pose);
+            let tasks = poses
+                .into_iter()
+                .filter_map(|pose| self.task(level, pose, Anchors::around(x, y, radius)))
+                .collect();
+            self.scan_together(level, tasks)
+        });
+        suppress(found.concat(), self.radius(level), self.beam)
+    }
+
+    /// Scans several poses around the same position with shared window sums.
+    fn scan_together(&self, level: usize, tasks: Vec<Task<P>>) -> Vec<Candidate> {
+        let Some(sums) = self.local_sums(level, &tasks) else {
+            return Vec::new();
+        };
+        let image = self.pyramid.level(level);
+        tasks
+            .iter()
+            .flat_map(|task| {
+                let rows = (task.area.y0, task.area.y1);
+                self.scan(image, &sums, task, rows, PEAKS_PER_POSE)
+            })
+            .collect()
+    }
+
+    /// Window sums over the pixels that `tasks` touch.
+    fn local_sums(&self, level: usize, tasks: &[Task<P>]) -> Option<WindowSums<P>> {
+        let x0 = tasks.iter().map(|t| t.area.x0).min()?;
+        let y0 = tasks.iter().map(|t| t.area.y0).min()?;
+        let x1 = tasks.iter().map(|t| t.area.x1 + t.plan.width()).max()?;
+        let y1 = tasks.iter().map(|t| t.area.y1 + t.plan.height()).max()?;
+        let rectangle = tasks.iter().all(|t| t.plan.is_rectangle());
+        let image = self.pyramid.level(level);
+        Some(WindowSums::build(
+            image,
+            (x0, y0),
+            (x1 - x0, y1 - y0),
+            rectangle,
+        ))
+    }
+
+    /// Anchor at `level` of a candidate found one level above.
+    fn project(&self, level: usize, candidate: &Candidate) -> (i32, i32) {
+        let coarse = self.compiled.geometry(level + 1);
+        let fine = self.compiled.geometry(level);
+        // Pixel `x` covers `2x` and `2x + 1`, so its centre maps to `2x + 0.5`.
+        let axis = |anchor: i32, coarse: f64, fine: f64| {
+            (2.0 * (f64::from(anchor) + coarse) + 0.5 - fine).round() as i32
+        };
+        (
+            axis(candidate.x, coarse.offset.0, fine.offset.0),
+            axis(candidate.y, coarse.offset.1, fine.offset.1),
+        )
+    }
+
+    /// Refines a full-resolution candidate beyond the search grid.
+    ///
+    /// For angle and scale in turn, the step is halved until it reaches the
+    /// configured minimum, moving whenever a neighbour scores higher. Then
+    /// parabolas through the neighbouring scores give the pose and, for that
+    /// pose, the position. `offset` is the position of the searched region.
+    fn localize(&self, best: Candidate, offset: (usize, usize)) -> Match {
+        let _span = trace_span!("final_refinement").entered();
+        let mut at = Located {
+            x: best.x,
+            y: best.y,
+            pose: self.compiled.pose(0, best.pose),
+            score: best.score,
+        };
+        for axis in self.compiled.pose_axes(self.cfg.angles) {
+            let mut step = axis.grid_step;
+            while step > axis.min_step {
+                step = (0.5 * step).max(axis.min_step);
+                let centre = at.pose;
+                at = self.climb(at, axis.shifted(centre, -step));
+                at = self.climb(at, axis.shifted(centre, step));
             }
+            let beside = |step| {
+                axis.shifted(at.pose, step)
+                    .and_then(|pose| self.neighbourhood(&at, pose))
+                    .map_or(f32::NEG_INFINITY, |scores| scores[1][1])
+            };
+            let shift = f64::from(peak_offset(beside(-step), at.score, beside(step)));
+            at = self.climb(at, axis.shifted(at.pose, step * shift));
         }
 
-        Ok(seeds)
+        let scores = self
+            .neighbourhood(&at, at.pose)
+            .unwrap_or([[f32::NEG_INFINITY; 3]; 3]);
+        let shift_x = peak_offset(scores[1][0], scores[1][1], scores[1][2]);
+        let shift_y = peak_offset(scores[0][1], scores[1][1], scores[2][1]);
+        let anchor = self.compiled.geometry(0).anchor;
+        let x = (at.x - anchor.0) as f32 + shift_x + offset.0 as f32;
+        let y = (at.y - anchor.1) as f32 + shift_y + offset.1 as f32;
+        Match {
+            center_x: x + 0.5 * (self.compiled.width() - 1) as f32,
+            center_y: y + 0.5 * (self.compiled.height() - 1) as f32,
+            x,
+            y,
+            angle_deg: wrap_deg(at.pose.angle_deg as f32),
+            scale: at.pose.scale as f32,
+            score: at.score,
+        }
     }
+
+    /// Moves to `pose`, and to the best placement next to the current one, if
+    /// that improves the score.
+    fn climb(&self, at: Located, pose: Option<Pose>) -> Located {
+        let mut best = at;
+        let Some(pose) = pose else {
+            return best;
+        };
+        if let Some(scores) = self.neighbourhood(&at, pose) {
+            for (y, row) in (at.y - 1..).zip(scores) {
+                for (x, score) in (at.x - 1..).zip(row) {
+                    if score > best.score {
+                        best = Located { x, y, pose, score };
+                    }
+                }
+            }
+        }
+        best
+    }
+
+    /// Full-resolution scores of `pose` at the 3x3 placements around `at`.
+    /// Placements outside the image score negative infinity.
+    fn neighbourhood(&self, at: &Located, pose: Pose) -> Option<[[f32; 3]; 3]> {
+        let plan = self.compiled.render(0, pose)?;
+        let image = self.pyramid.level(0);
+        let area = Anchors::around(at.x, at.y, 1).placements(&plan, &image)?;
+        let columns = area.x1 - area.x0 + 1;
+        let size = (
+            area.x1 - area.x0 + plan.width(),
+            area.y1 - area.y0 + plan.height(),
+        );
+        let sums = WindowSums::build(image, (area.x0, area.y0), size, plan.is_rectangle());
+        let scorer = Scorer {
+            image,
+            sums: &sums,
+            plan: &plan,
+            params: self.params(),
+        };
+        let mut buffers = scorer.buffers(columns);
+        let mut scores = [[f32::NEG_INFINITY; 3]; 3];
+        let left = (area.x0 as i32 - plan.origin().0 - (at.x - 1)) as usize;
+        let top = (area.y0 as i32 - plan.origin().1 - (at.y - 1)) as usize;
+        for (y, row) in (area.y0..=area.y1).zip(&mut scores[top..]) {
+            scorer.score_row(area.x0, y, &mut buffers, &mut row[left..left + columns]);
+        }
+        Some(scores)
+    }
+}
+
+/// A full-resolution placement with a pose that need not lie on the grid.
+#[derive(Clone, Copy, Debug)]
+struct Located {
+    x: i32,
+    y: i32,
+    pose: Pose,
+    score: f32,
 }

@@ -16,10 +16,12 @@ path = "src/lib.rs"
 doc = false
 
 [dependencies]
-corrmatch.workspace = true
+corrmatch = { workspace = true, features = ["serde"] }
 pyo3.workspace = true
 numpy.workspace = true
 ndarray.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
 [build-dependencies]
 pyo3-build-config.workspace = true

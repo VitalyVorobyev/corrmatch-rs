@@ -1,27 +1,44 @@
-//! Template storage and planning utilities.
+//! Template storage and rendering.
 
-use crate::bank::{CompileConfig, CompiledTemplate};
+use crate::bank::CompiledTemplate;
+use crate::config::CompileConfig;
 use crate::image::{ImageView, OwnedImage};
-use crate::util::CorrMatchResult;
+use crate::pixel::Pixel;
+use crate::util::{CorrMatchError, CorrMatchResult};
 
-mod plan;
-pub mod rotate;
+pub(crate) mod plan;
+pub(crate) mod rotate;
+pub(crate) mod sampler;
 
-pub use plan::ValidCoord;
-pub use plan::{MaskedSsdTemplatePlan, MaskedTemplatePlan, SsdTemplatePlan, TemplatePlan};
-
-/// Owned template image in contiguous grayscale format.
+/// Owned template image.
 ///
-/// Use `Template::compile` to build reusable assets for matching.
-pub struct Template {
-    img: OwnedImage,
+/// [`compile`](Self::compile) it before matching.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Template<P = u8> {
+    img: OwnedImage<P>,
 }
 
-impl Template {
-    /// Creates a template from a contiguous grayscale buffer.
-    pub fn new(data: Vec<u8>, width: usize, height: usize) -> CorrMatchResult<Self> {
-        let img = OwnedImage::new(data, width, height)?;
+impl<P: Pixel> Template<P> {
+    /// Creates a template from a contiguous row-major buffer.
+    pub fn new(data: Vec<P>, width: usize, height: usize) -> CorrMatchResult<Self> {
+        Self::from_image(OwnedImage::new(data, width, height)?)
+    }
+
+    /// Creates a template by copying a view, for example a region of an image.
+    pub fn from_view(view: ImageView<'_, P>) -> CorrMatchResult<Self> {
+        Self::from_image(OwnedImage::from_view(view))
+    }
+
+    fn from_image(img: OwnedImage<P>) -> CorrMatchResult<Self> {
+        if !img.view().is_finite() {
+            return Err(CorrMatchError::NonFinitePixel);
+        }
         Ok(Self { img })
+    }
+
+    /// Prepares the template for matching; see [`CompiledTemplate::new`].
+    pub fn compile(&self, cfg: &CompileConfig) -> CorrMatchResult<CompiledTemplate<P>> {
+        CompiledTemplate::new(self, cfg)
     }
 
     /// Returns the template width.
@@ -35,14 +52,7 @@ impl Template {
     }
 
     /// Returns a borrowed view of the template data.
-    pub fn view(&self) -> ImageView<'_, u8> {
+    pub fn view(&self) -> ImageView<'_, P> {
         self.img.view()
-    }
-
-    /// Compiles template assets for matching with rotation support.
-    ///
-    /// For translation-only matching, use `CompiledTemplate::compile_unrotated`.
-    pub fn compile(&self, cfg: CompileConfig) -> CorrMatchResult<CompiledTemplate> {
-        CompiledTemplate::compile_rotated(self, cfg)
     }
 }

@@ -5,16 +5,17 @@
 //! stride larger than the width represents padded rows. ROI slices are zero-copy
 //! views into the same backing slice and retain the original stride.
 //!
-//! `OwnedImage` stores a contiguous grayscale image and can provide an
-//! `ImageView` into its buffer. When the `image-io` feature is enabled, the
+//! `OwnedImage` stores a contiguous image and can provide an `ImageView` into
+//! its buffer. When the `image-io` feature is enabled, the
 //! `io` module provides convenience loaders.
 
+use crate::pixel::Pixel;
 use crate::util::{CorrMatchError, CorrMatchResult};
+use std::fmt;
 
-pub(crate) mod integral;
 #[cfg(feature = "image-io")]
 pub mod io;
-pub mod pyramid;
+pub(crate) mod pyramid;
 
 /// Borrowed 2D image view with an explicit stride.
 #[derive(Copy, Clone)]
@@ -85,6 +86,12 @@ impl<'a, T> ImageView<'a, T> {
         let start = y.checked_mul(self.stride)?;
         let end = start.checked_add(self.width)?;
         self.data.get(start..end)
+    }
+
+    /// Iterates over the rows, each a slice of length `width`.
+    pub fn rows(&self) -> impl ExactSizeIterator<Item = &'a [T]> + 'a {
+        let (data, width, stride) = (self.data, self.width, self.stride);
+        (0..self.height).map(move |y| &data[y * stride..y * stride + width])
     }
 
     /// Returns a zero-copy ROI view into the same backing buffer.
@@ -160,6 +167,23 @@ impl<'a, T> ImageView<'a, T> {
     }
 }
 
+impl<P: Pixel> ImageView<'_, P> {
+    /// Returns `false` if any pixel is NaN or infinite.
+    pub(crate) fn is_finite(&self) -> bool {
+        self.rows().all(|row| row.iter().all(|v| v.is_finite()))
+    }
+}
+
+impl<T> fmt::Debug for ImageView<'_, T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ImageView")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("stride", &self.stride)
+            .finish_non_exhaustive()
+    }
+}
+
 fn required_len(width: usize, height: usize, stride: usize) -> CorrMatchResult<usize> {
     if width == 0 || height == 0 {
         return Err(CorrMatchError::InvalidDimensions { width, height });
@@ -174,23 +198,18 @@ fn required_len(width: usize, height: usize, stride: usize) -> CorrMatchResult<u
     Ok(needed)
 }
 
-/// Owned contiguous grayscale image buffer.
-pub struct OwnedImage {
-    data: Vec<u8>,
+/// Owned contiguous image in row-major order.
+#[derive(Clone, PartialEq)]
+pub struct OwnedImage<P = u8> {
+    data: Vec<P>,
     width: usize,
     height: usize,
-    stride: usize,
 }
 
-impl OwnedImage {
-    /// Creates an owned image from a contiguous grayscale buffer.
-    pub fn new(data: Vec<u8>, width: usize, height: usize) -> CorrMatchResult<Self> {
-        if width == 0 || height == 0 {
-            return Err(CorrMatchError::InvalidDimensions { width, height });
-        }
-        let needed = width
-            .checked_mul(height)
-            .ok_or(CorrMatchError::InvalidDimensions { width, height })?;
+impl<P: Pixel> OwnedImage<P> {
+    /// Creates an image from a buffer of exactly `width * height` pixels.
+    pub fn new(data: Vec<P>, width: usize, height: usize) -> CorrMatchResult<Self> {
+        let needed = required_len(width, height, width)?;
         if data.len() < needed {
             return Err(CorrMatchError::BufferTooSmall {
                 needed,
@@ -198,54 +217,45 @@ impl OwnedImage {
             });
         }
         if data.len() > needed {
-            return Err(CorrMatchError::InvalidDimensions { width, height });
+            return Err(CorrMatchError::BufferTooLarge {
+                needed,
+                got: data.len(),
+            });
         }
         Ok(Self {
             data,
             width,
             height,
-            stride: width,
         })
     }
 
-    pub(crate) fn from_view(view: ImageView<'_, u8>) -> CorrMatchResult<Self> {
-        let width = view.width();
-        let height = view.height();
-        let needed = width
-            .checked_mul(height)
-            .ok_or(CorrMatchError::InvalidDimensions { width, height })?;
-        let mut data = vec![0u8; needed];
-        for y in 0..height {
-            let row = view.row(y).ok_or_else(|| {
-                let needed = (y + 1)
-                    .checked_mul(view.stride())
-                    .and_then(|v| v.checked_add(view.width()))
-                    .unwrap_or(usize::MAX);
-                CorrMatchError::BufferTooSmall {
-                    needed,
-                    got: view.as_slice().len(),
-                }
-            })?;
-            let start = y * width;
-            let end = start + width;
-            data[start..end].copy_from_slice(row);
+    /// Copies a view, dropping any row padding.
+    pub fn from_view(view: ImageView<'_, P>) -> Self {
+        Self {
+            data: view.rows().flatten().copied().collect(),
+            width: view.width(),
+            height: view.height(),
         }
-        Self::new(data, width, height)
     }
 
     /// Returns a borrowed view of the image.
-    pub fn view(&self) -> ImageView<'_, u8> {
+    pub fn view(&self) -> ImageView<'_, P> {
         ImageView {
             data: &self.data,
             width: self.width,
             height: self.height,
-            stride: self.stride,
+            stride: self.width,
         }
     }
 
-    /// Returns the backing buffer in row-major order.
-    pub fn data(&self) -> &[u8] {
+    /// Returns the pixels in row-major order.
+    pub fn data(&self) -> &[P] {
         &self.data
+    }
+
+    /// Consumes the image and returns its pixels in row-major order.
+    pub fn into_data(self) -> Vec<P> {
+        self.data
     }
 
     /// Returns the image width in pixels.
@@ -257,9 +267,13 @@ impl OwnedImage {
     pub fn height(&self) -> usize {
         self.height
     }
+}
 
-    /// Returns the row stride in elements (equal to width for owned images).
-    pub fn stride(&self) -> usize {
-        self.stride
+impl<P> fmt::Debug for OwnedImage<P> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OwnedImage")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .finish_non_exhaustive()
     }
 }

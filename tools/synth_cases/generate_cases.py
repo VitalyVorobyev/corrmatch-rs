@@ -20,29 +20,6 @@ except ImportError:  # pragma: no cover - runtime guard
     raise SystemExit(1)
 
 
-DEFAULT_COMPILE = {
-    "max_levels": 4,
-    "coarse_step_deg": 30.0,
-    "min_step_deg": 7.5,
-    "fill_value": 0,
-    "precompute_coarsest": True,
-}
-
-DEFAULT_MATCH = {
-    "metric": "zncc",
-    "rotation": "disabled",
-    "parallel": False,
-    "max_image_levels": 4,
-    "beam_width": 6,
-    "per_angle_topk": 3,
-    "nms_radius": 4,
-    "roi_radius": 6,
-    "angle_half_range_steps": 1,
-    "min_var_i": 1e-8,
-    "min_score": -1.0e38,
-}
-
-
 @dataclass(frozen=True)
 class CaseSpec:
     case_id: str
@@ -65,9 +42,8 @@ class CaseSpec:
     distractor_jitter_deg: float = 0.0
     place_mode: str = "random"
     background_value: Optional[int] = None
-    compile_overrides: Optional[Dict[str, object]] = None
-    match_overrides: Optional[Dict[str, object]] = None
-    topk: Optional[int] = None
+    max_levels: Optional[int] = None
+    top_k: Optional[int] = None
     notes: str = ""
 
 
@@ -461,19 +437,14 @@ def save_png(path: Path, data: List[int], width: int, height: int) -> None:
     img.save(path, format="PNG")
 
 
-def build_config(
-    spec: CaseSpec, rotation_mode: str
-) -> Tuple[Dict[str, object], Dict[str, object]]:
-    compile_cfg = dict(DEFAULT_COMPILE)
-    if spec.compile_overrides:
-        compile_cfg.update(spec.compile_overrides)
-
-    match_cfg = dict(DEFAULT_MATCH)
-    if spec.match_overrides:
-        match_cfg.update(spec.match_overrides)
-
-    match_cfg["rotation"] = rotation_mode
-    return compile_cfg, match_cfg
+def build_compile_config(spec: CaseSpec, rotation_enabled: bool) -> Dict[str, object]:
+    """Only what differs from the library defaults."""
+    config: Dict[str, object] = {}
+    if spec.max_levels is not None:
+        config["max_levels"] = spec.max_levels
+    if rotation_enabled:
+        config["rotation"] = {}
+    return config
 
 
 def generate_case(
@@ -498,10 +469,7 @@ def generate_case(
     avoid = []
     occlusion = None
 
-    rotation_mode = "enabled" if abs(spec.rotation_deg) > 1e-6 else "disabled"
-    if spec.match_overrides and "rotation" in spec.match_overrides:
-        rotation_mode = str(spec.match_overrides["rotation"])
-    rotation_enabled = rotation_mode == "enabled"
+    rotation_enabled = abs(spec.rotation_deg) > 1e-6
     target_mask = None
     if spec.present:
         x0, y0 = choose_position(
@@ -560,11 +528,10 @@ def generate_case(
     add_gaussian_noise_inplace(image, spec.noise_sigma, rng)
     add_salt_pepper_inplace(image, spec.salt_pepper, rng)
 
-    compile_cfg, match_cfg = build_config(spec, rotation_mode)
-    topk = spec.topk
-    if topk is None:
+    top_k = spec.top_k
+    if top_k is None:
         target_count = 1 if spec.present else 0
-        topk = max(1, target_count + spec.distractors)
+        top_k = max(1, target_count + spec.distractors)
 
     save_png(out_dir / "image.png", image, img_w, img_h)
     save_png(out_dir / "template.png", template, tpl_w, tpl_h)
@@ -575,12 +542,12 @@ def generate_case(
     cli_config = {
         "image_path": "image.png",
         "template_path": "template.png",
-        "topk": topk,
-        "compile": compile_cfg,
-        "match": match_cfg,
+        "top_k": top_k,
+        "compile": build_compile_config(spec, rotation_enabled),
     }
     with (out_dir / "cli_config.json").open("w", encoding="utf-8") as handle:
         json.dump(cli_config, handle, indent=2, sort_keys=True)
+        handle.write("\n")
 
     meta = {
         "case_id": spec.case_id,
@@ -615,6 +582,7 @@ def generate_case(
     }
     with (out_dir / "meta.json").open("w", encoding="utf-8") as handle:
         json.dump(meta, handle, indent=2, sort_keys=True)
+        handle.write("\n")
 
     return {
         "case_id": spec.case_id,
@@ -625,7 +593,7 @@ def generate_case(
         "template": str(Path(out_dir.name) / "template.png"),
         "meta": str(Path(out_dir.name) / "meta.json"),
         "cli_config": str(Path(out_dir.name) / "cli_config.json"),
-        "topk": topk,
+        "top_k": top_k,
     }
 
 
@@ -639,8 +607,6 @@ def base_cases_standard() -> List[CaseSpec]:
             template_pattern="xor",
             background_style="flat",
             rotation_deg=0.0,
-            match_overrides={"rotation": "disabled", "max_image_levels": 3},
-            compile_overrides={"max_levels": 3},
         ),
         CaseSpec(
             case_id="clean_translation_large",
@@ -650,8 +616,6 @@ def base_cases_standard() -> List[CaseSpec]:
             template_pattern="xor",
             background_style="gradient",
             rotation_deg=0.0,
-            match_overrides={"rotation": "disabled", "max_image_levels": 5},
-            compile_overrides={"max_levels": 5},
         ),
         CaseSpec(
             case_id="rotation_coarse_30deg",
@@ -661,8 +625,6 @@ def base_cases_standard() -> List[CaseSpec]:
             template_pattern="xor",
             background_style="flat",
             rotation_deg=30.0,
-            match_overrides={"rotation": "enabled", "max_image_levels": 3},
-            compile_overrides={"max_levels": 3, "coarse_step_deg": 30.0, "min_step_deg": 30.0},
         ),
         CaseSpec(
             case_id="rotation_fine_22_5deg",
@@ -672,8 +634,6 @@ def base_cases_standard() -> List[CaseSpec]:
             template_pattern="asymmetric",  # Changed from rings to avoid 180° symmetry
             background_style="gradient",
             rotation_deg=22.5,
-            match_overrides={"rotation": "enabled", "max_image_levels": 4},
-            compile_overrides={"max_levels": 4, "coarse_step_deg": 30.0, "min_step_deg": 7.5},
         ),
         CaseSpec(
             case_id="rotation_wrap_172_5deg",
@@ -683,8 +643,6 @@ def base_cases_standard() -> List[CaseSpec]:
             template_pattern="bars",
             background_style="flat",
             rotation_deg=172.5,
-            match_overrides={"rotation": "enabled", "max_image_levels": 4},
-            compile_overrides={"max_levels": 4, "coarse_step_deg": 30.0, "min_step_deg": 7.5},
         ),
         CaseSpec(
             case_id="noise_gaussian",
@@ -695,7 +653,6 @@ def base_cases_standard() -> List[CaseSpec]:
             background_style="gradient",
             rotation_deg=0.0,
             noise_sigma=12.0,
-            match_overrides={"rotation": "disabled", "max_image_levels": 4},
         ),
         CaseSpec(
             case_id="blur_sigma_1_5",
@@ -706,7 +663,6 @@ def base_cases_standard() -> List[CaseSpec]:
             background_style="mixed",
             rotation_deg=0.0,
             blur_sigma=1.5,
-            match_overrides={"rotation": "disabled", "max_image_levels": 4},
         ),
         CaseSpec(
             case_id="illumination_shift",
@@ -718,7 +674,6 @@ def base_cases_standard() -> List[CaseSpec]:
             rotation_deg=0.0,
             template_gain=1.25,
             template_bias=14.0,
-            match_overrides={"rotation": "disabled", "max_image_levels": 3},
         ),
         CaseSpec(
             case_id="occluded_25pct",
@@ -730,7 +685,6 @@ def base_cases_standard() -> List[CaseSpec]:
             rotation_deg=0.0,
             occlusion_frac=0.25,
             noise_sigma=4.0,
-            match_overrides={"rotation": "disabled", "max_image_levels": 4},
         ),
         CaseSpec(
             case_id="distractors_topk",
@@ -741,8 +695,7 @@ def base_cases_standard() -> List[CaseSpec]:
             background_style="mixed",
             rotation_deg=0.0,
             distractors=3,
-            topk=4,
-            match_overrides={"rotation": "disabled", "max_image_levels": 4, "per_angle_topk": 4},
+            top_k=4,
         ),
         CaseSpec(
             case_id="near_border",
@@ -753,7 +706,6 @@ def base_cases_standard() -> List[CaseSpec]:
             background_style="gradient",
             rotation_deg=0.0,
             place_mode="edge",
-            match_overrides={"rotation": "disabled", "max_image_levels": 4},
         ),
         CaseSpec(
             case_id="negative_no_match",
@@ -765,7 +717,6 @@ def base_cases_standard() -> List[CaseSpec]:
             rotation_deg=0.0,
             present=False,
             noise_sigma=6.0,
-            match_overrides={"rotation": "disabled", "max_image_levels": 4},
         ),
         CaseSpec(
             case_id="pyramid_stress",
@@ -776,8 +727,6 @@ def base_cases_standard() -> List[CaseSpec]:
             background_style="xor",
             rotation_deg=0.0,
             noise_sigma=3.0,
-            match_overrides={"rotation": "disabled", "max_image_levels": 6},
-            compile_overrides={"max_levels": 6},
         ),
         # Single-level test cases (no pyramid) to isolate correlation from pyramid issues
         CaseSpec(
@@ -789,8 +738,7 @@ def base_cases_standard() -> List[CaseSpec]:
             background_style="xor",
             rotation_deg=0.0,
             noise_sigma=3.0,
-            match_overrides={"rotation": "disabled", "max_image_levels": 1},
-            compile_overrides={"max_levels": 1},
+            max_levels=1,
         ),
         CaseSpec(
             case_id="rotation_fine_single_level",
@@ -800,8 +748,7 @@ def base_cases_standard() -> List[CaseSpec]:
             template_pattern="asymmetric",
             background_style="gradient",
             rotation_deg=22.5,
-            match_overrides={"rotation": "enabled", "max_image_levels": 1},
-            compile_overrides={"max_levels": 1, "coarse_step_deg": 5.0, "min_step_deg": 1.0},
+            max_levels=1,
         ),
     ]
 
@@ -816,8 +763,6 @@ def base_cases_smoke() -> List[CaseSpec]:
             template_pattern="xor",
             background_style="flat",
             rotation_deg=0.0,
-            match_overrides={"rotation": "disabled", "max_image_levels": 3},
-            compile_overrides={"max_levels": 3},
         ),
         CaseSpec(
             case_id="smoke_rotation",
@@ -827,8 +772,6 @@ def base_cases_smoke() -> List[CaseSpec]:
             template_pattern="rings",
             background_style="gradient",
             rotation_deg=22.5,
-            match_overrides={"rotation": "enabled", "max_image_levels": 3},
-            compile_overrides={"max_levels": 3, "coarse_step_deg": 30.0, "min_step_deg": 7.5},
         ),
         CaseSpec(
             case_id="smoke_negative",
@@ -839,7 +782,6 @@ def base_cases_smoke() -> List[CaseSpec]:
             background_style="noise",
             rotation_deg=0.0,
             present=False,
-            match_overrides={"rotation": "disabled", "max_image_levels": 3},
         ),
     ]
 
@@ -854,8 +796,6 @@ def base_cases_performance() -> List[CaseSpec]:
             template_pattern="xor",
             background_style="xor",
             rotation_deg=0.0,
-            match_overrides={"rotation": "disabled", "max_image_levels": 6},
-            compile_overrides={"max_levels": 6},
         ),
         CaseSpec(
             case_id="perf_large_rotation",
@@ -865,8 +805,6 @@ def base_cases_performance() -> List[CaseSpec]:
             template_pattern="rings",
             background_style="mixed",
             rotation_deg=22.5,
-            match_overrides={"rotation": "enabled", "max_image_levels": 6},
-            compile_overrides={"max_levels": 6, "coarse_step_deg": 30.0, "min_step_deg": 7.5},
         ),
         CaseSpec(
             case_id="perf_many_distractors",
@@ -877,9 +815,7 @@ def base_cases_performance() -> List[CaseSpec]:
             background_style="mixed",
             rotation_deg=0.0,
             distractors=8,
-            topk=6,
-            match_overrides={"rotation": "disabled", "max_image_levels": 5, "per_angle_topk": 6},
-            compile_overrides={"max_levels": 5},
+            top_k=6,
         ),
         CaseSpec(
             case_id="perf_noise_blur",
@@ -891,8 +827,6 @@ def base_cases_performance() -> List[CaseSpec]:
             rotation_deg=0.0,
             noise_sigma=10.0,
             blur_sigma=1.2,
-            match_overrides={"rotation": "disabled", "max_image_levels": 6},
-            compile_overrides={"max_levels": 6},
         ),
     ]
 

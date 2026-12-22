@@ -9,7 +9,7 @@
       "meta": "clean_translation/meta.json",
       "present": true,
       "template": "clean_translation/template.png",
-      "topk": 1
+      "top_k": 1
     },
     {
       "case_id": "clean_translation_large",
@@ -20,7 +20,7 @@
       "meta": "clean_translation_large/meta.json",
       "present": true,
       "template": "clean_translation_large/template.png",
-      "topk": 1
+      "top_k": 1
     },
     {
       "case_id": "rotation_coarse_30deg",
@@ -31,7 +31,7 @@
       "meta": "rotation_coarse_30deg/meta.json",
       "present": true,
       "template": "rotation_coarse_30deg/template.png",
-      "topk": 1
+      "top_k": 1
     },
     {
       "case_id": "rotation_fine_22_5deg",
@@ -42,7 +42,7 @@
       "meta": "rotation_fine_22_5deg/meta.json",
       "present": true,
       "template": "rotation_fine_22_5deg/template.png",
-      "topk": 1
+      "top_k": 1
     },
     {
       "case_id": "rotation_wrap_172_5deg",
@@ -53,7 +53,7 @@
       "meta": "rotation_wrap_172_5deg/meta.json",
       "present": true,
       "template": "rotation_wrap_172_5deg/template.png",
-      "topk": 1
+      "top_k": 1
     },
     {
       "case_id": "noise_gaussian",
@@ -64,7 +64,7 @@
       "meta": "noise_gaussian/meta.json",
       "present": true,
       "template": "noise_gaussian/template.png",
-      "topk": 1
+      "top_k": 1
     },
     {
       "case_id": "blur_sigma_1_5",
@@ -75,7 +75,7 @@
       "meta": "blur_sigma_1_5/meta.json",
       "present": true,
       "template": "blur_sigma_1_5/template.png",
-      "topk": 1
+      "top_k": 1
     },
     {
       "case_id": "illumination_shift",
@@ -86,7 +86,7 @@
       "meta": "illumination_shift/meta.json",
       "present": true,
       "template": "illumination_shift/template.png",
-      "topk": 1
+      "top_k": 1
     },
     {
       "case_id": "occluded_25pct",
@@ -97,7 +97,7 @@
       "meta": "occluded_25pct/meta.json",
       "present": true,
       "template": "occluded_25pct/template.png",
-      "topk": 1
+      "top_k": 1
     },
     {
       "case_id": "distractors_topk",
@@ -108,7 +108,7 @@
       "meta": "distractors_topk/meta.json",
       "present": true,
       "template": "distractors_topk/template.png",
-      "topk": 4
+      "top_k": 4
     },
     {
       "case_id": "near_border",
@@ -119,7 +119,7 @@
       "meta": "near_border/meta.json",
       "present": true,
       "template": "near_border/template.png",
-      "topk": 1
+      "top_k": 1
     },
     {
       "case_id": "negative_no_match",
@@ -130,7 +130,7 @@
       "meta": "negative_no_match/meta.json",
       "present": false,
       "template": "negative_no_match/template.png",
-      "topk": 1
+      "top_k": 1
     },
     {
       "case_id": "pyramid_stress",
@@ -141,7 +141,7 @@
       "meta": "pyramid_stress/meta.json",
       "present": true,
       "template": "pyramid_stress/template.png",
-      "topk": 1
+      "top_k": 1
     },
     {
       "case_id": "pyramid_stress_single_level",
@@ -152,7 +152,7 @@
       "meta": "pyramid_stress_single_level/meta.json",
       "present": true,
       "template": "pyramid_stress_single_level/template.png",
-      "topk": 1
+      "top_k": 1
     },
     {
       "case_id": "rotation_fine_single_level",
@@ -163,7 +163,7 @@
       "meta": "rotation_fine_single_level/meta.json",
       "present": true,
       "template": "rotation_fine_single_level/template.png",
-      "topk": 1
+      "top_k": 1
     }
   ],
   "cases_per_family": 1,

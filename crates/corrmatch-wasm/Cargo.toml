@@ -15,9 +15,8 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 # Not the workspace dependency: that one enables rayon, image-io and tracing,
-# none of which belong in the browser build. `simd` speeds up the translation
-# path and needs no `simd128` target feature.
-corrmatch = { path = "../corrmatch", default-features = false, features = ["serde", "simd"] }
+# none of which belong in the browser build.
+corrmatch = { path = "../corrmatch", default-features = false, features = ["serde"] }
 serde.workspace = true
 serde_json.workspace = true
 schemars = { workspace = true, optional = true }

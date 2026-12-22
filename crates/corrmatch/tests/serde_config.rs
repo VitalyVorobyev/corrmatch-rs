@@ -1,28 +1,51 @@
-//! JSON round trips of the config types (`serde` feature).
+//! JSON shape of the configuration types (`serde` feature).
 #![cfg(feature = "serde")]
 
-use corrmatch::{CompileConfig, MatchConfig, Metric, RotationMode};
+use corrmatch::{
+    AngleRange, CompileConfig, MatchConfig, Metric, Region, RotationSearch, ScaleSearch,
+};
+use serde_json::{from_str, to_string};
 
 #[test]
-fn default_match_config_round_trips_through_null_min_score() {
-    let text = serde_json::to_string(&MatchConfig::default()).unwrap();
-    assert!(text.contains(r#""min_score":null"#), "{text}");
-
-    let parsed: MatchConfig = serde_json::from_str(&text).unwrap();
-    assert_eq!(parsed.min_score, f32::NEG_INFINITY);
-    assert_eq!(serde_json::to_string(&parsed).unwrap(), text);
+fn configurations_round_trip() {
+    for config in [
+        CompileConfig::default(),
+        CompileConfig::default()
+            .with_max_levels(3)
+            .with_rotation(RotationSearch::between(-20.0, 35.5))
+            .with_scale(ScaleSearch::between(0.9, 1.25)),
+    ] {
+        let text = to_string(&config).unwrap();
+        assert_eq!(from_str::<CompileConfig>(&text).unwrap(), config);
+    }
+    for config in [
+        MatchConfig::default(),
+        MatchConfig::default()
+            .with_metric(Metric::Ssd)
+            .with_min_score(-12.5)
+            .with_region(Region::new(1, 2, 30, 40))
+            .with_angles(AngleRange::new(-5.0, 5.0)),
+    ] {
+        let text = to_string(&config).unwrap();
+        assert_eq!(from_str::<MatchConfig>(&text).unwrap(), config);
+    }
 }
 
 #[test]
-fn finite_values_and_enum_names_round_trip() {
-    let parsed: MatchConfig =
-        serde_json::from_str(r#"{"metric":"ssd","rotation":"enabled","min_score":-12.5}"#).unwrap();
-    assert_eq!(parsed.metric, Metric::Ssd);
-    assert_eq!(parsed.rotation, RotationMode::Enabled);
-    assert_eq!(parsed.min_score, -12.5);
-    assert_eq!(parsed.beam_width, MatchConfig::default().beam_width);
+fn missing_fields_take_their_defaults() {
+    assert_eq!(
+        from_str::<CompileConfig>("{}").unwrap(),
+        CompileConfig::default()
+    );
+    let config: CompileConfig = from_str(r#"{"rotation": {}, "scale": {"max": 1.5}}"#).unwrap();
+    assert_eq!(config.rotation, Some(RotationSearch::default()));
+    assert_eq!(config.scale.unwrap().max, 1.5);
+    let config: MatchConfig = from_str(r#"{"metric": "ssd", "min_score": null}"#).unwrap();
+    assert_eq!(config, MatchConfig::default().with_metric(Metric::Ssd));
+}
 
-    let compile: CompileConfig = serde_json::from_str("{}").unwrap();
-    assert_eq!(compile.max_levels, CompileConfig::default().max_levels);
-    assert!(serde_json::from_str::<CompileConfig>(r#"{"nope":1}"#).is_err());
+#[test]
+fn unknown_fields_are_rejected() {
+    assert!(from_str::<MatchConfig>(r#"{"nms_radius": 6}"#).is_err());
+    assert!(from_str::<CompileConfig>(r#"{"rotation": {"step": 1}}"#).is_err());
 }

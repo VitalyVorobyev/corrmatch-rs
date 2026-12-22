@@ -1,73 +1,51 @@
-use corrmatch::lowlevel::TemplatePlan;
+//! Construction and validation of views, images, templates and compiled templates.
+
 use corrmatch::{
-    CompileConfig, CompileConfigNoRot, CompiledTemplate, CorrMatchError, ImagePyramid, ImageView,
-    Template,
+    CompileConfig, CorrMatchError, ImageView, MatchConfig, Matcher, OwnedImage, RotationSearch,
+    ScaleSearch, Template,
 };
 
 #[test]
-fn image_view_rejects_invalid_dimensions() {
-    let data = [0u8; 4];
-
-    let err = ImageView::from_slice(&data, 0, 1).err().unwrap();
-    assert_eq!(
-        err,
-        CorrMatchError::InvalidDimensions {
-            width: 0,
-            height: 1,
-        }
-    );
-
-    let err = ImageView::from_slice(&data, 1, 0).err().unwrap();
-    assert_eq!(
-        err,
-        CorrMatchError::InvalidDimensions {
-            width: 1,
-            height: 0,
-        }
-    );
-}
-
-#[test]
-fn image_view_rejects_invalid_stride() {
+fn views_reject_inconsistent_dimensions() {
     let data = [0u8; 8];
-
-    let err = ImageView::new(&data, 4, 1, 3).err().unwrap();
+    let invalid = |width, height| CorrMatchError::InvalidDimensions { width, height };
     assert_eq!(
-        err,
+        ImageView::from_slice(&data, 0, 1).unwrap_err(),
+        invalid(0, 1)
+    );
+    assert_eq!(
+        ImageView::from_slice(&data, 1, 0).unwrap_err(),
+        invalid(1, 0)
+    );
+    assert_eq!(
+        ImageView::new(&data, 4, 1, 3).unwrap_err(),
         CorrMatchError::InvalidStride {
             width: 4,
-            stride: 3,
+            stride: 3
         }
     );
-}
-
-#[test]
-fn image_view_rejects_small_buffer() {
-    let data = [0u8; 3];
-
-    let err = ImageView::new(&data, 2, 2, 2).err().unwrap();
-    assert_eq!(err, CorrMatchError::BufferTooSmall { needed: 4, got: 3 });
-}
-
-#[test]
-fn image_view_roi_matches_expected_values() {
-    let data: Vec<u8> = (0u8..16).collect();
-    let view = ImageView::from_slice(&data, 4, 4).unwrap();
-    assert_eq!(view.stride(), 4);
-    assert_eq!(view.as_slice(), data.as_slice());
-
-    let roi = view.roi(1, 1, 2, 2).unwrap();
-    assert_eq!(roi.width(), 2);
-    assert_eq!(roi.height(), 2);
-    assert_eq!(roi.stride(), 4);
-    assert_eq!(roi.row(0).unwrap(), &[5u8, 6u8]);
-    assert_eq!(roi.row(1).unwrap(), &[9u8, 10u8]);
-    assert_eq!(roi.get(0, 0).copied(), Some(5u8));
-    assert!(roi.get(2, 0).is_none());
-
-    let err = view.roi(3, 3, 2, 2).err().unwrap();
     assert_eq!(
-        err,
+        ImageView::new(&data[..3], 2, 2, 2).unwrap_err(),
+        CorrMatchError::BufferTooSmall { needed: 4, got: 3 }
+    );
+    // The last row does not need padding.
+    assert!(ImageView::new(&data[..7], 3, 2, 4).is_ok());
+    assert!(ImageView::new(&data, usize::MAX, 2, usize::MAX).is_err());
+}
+
+#[test]
+fn regions_share_the_parent_buffer() {
+    let data: Vec<u8> = (0..16).collect();
+    let view = ImageView::from_slice(&data, 4, 4).unwrap();
+    let roi = view.roi(1, 1, 2, 2).unwrap();
+    assert_eq!((roi.width(), roi.height(), roi.stride()), (2, 2, 4));
+    assert_eq!(roi.row(0).unwrap(), [5, 6]);
+    assert_eq!(roi.row(1).unwrap(), [9, 10]);
+    assert_eq!(roi.get(0, 0), Some(&5));
+    assert_eq!(roi.get(2, 0), None);
+    assert_eq!(OwnedImage::from_view(roi).data(), [5, 6, 9, 10]);
+    assert_eq!(
+        view.roi(3, 3, 2, 2).unwrap_err(),
         CorrMatchError::RoiOutOfBounds {
             x: 3,
             y: 3,
@@ -77,87 +55,81 @@ fn image_view_roi_matches_expected_values() {
             img_height: 4,
         }
     );
+    assert!(view.roi(usize::MAX, 0, 2, 2).is_err());
 }
 
 #[test]
-fn image_pyramid_downsamples_by_two() {
-    let data: Vec<u8> = (0u8..16).collect();
-    let view = ImageView::from_slice(&data, 4, 4).unwrap();
-
-    let pyramid = ImagePyramid::build_u8(view, 10).unwrap();
-    assert_eq!(pyramid.levels().len(), 3);
-
-    let level1 = pyramid.level(1).unwrap();
-    assert_eq!(level1.width(), 2);
-    assert_eq!(level1.height(), 2);
-    assert_eq!(level1.row(0).unwrap(), &[3u8, 5u8]);
-    assert_eq!(level1.row(1).unwrap(), &[11u8, 13u8]);
-
-    let level2 = pyramid.level(2).unwrap();
-    assert_eq!(level2.width(), 1);
-    assert_eq!(level2.height(), 1);
+fn owned_buffers_must_match_their_size() {
+    assert!(OwnedImage::new(vec![0u16; 6], 3, 2).is_ok());
+    assert!(matches!(
+        OwnedImage::new(vec![0u16; 5], 3, 2),
+        Err(CorrMatchError::BufferTooSmall { .. })
+    ));
+    assert!(matches!(
+        Template::new(vec![0u16; 7], 3, 2),
+        Err(CorrMatchError::BufferTooLarge { .. })
+    ));
 }
 
 #[test]
-fn template_plan_matches_known_stats() {
-    let tpl = Template::new(vec![0u8, 1, 2, 3], 2, 2).unwrap();
-    let plan = TemplatePlan::from_view(tpl.view()).unwrap();
-
-    let expected_mean = 1.5f32;
-    let expected_inv_std = 1.0f32 / 1.25f32.sqrt();
-    assert_eq!(plan.width(), 2);
-    assert_eq!(plan.height(), 2);
-    assert!((plan.mean() - expected_mean).abs() < 1e-6);
-    assert!((plan.inv_std() - expected_inv_std).abs() < 1e-6);
-
-    let expected_zero_mean = [-1.5f32, -0.5f32, 0.5f32, 1.5f32];
-    for (value, expected) in plan.zero_mean().iter().zip(expected_zero_mean.iter()) {
-        assert!((value - expected).abs() < 1e-6);
-    }
-}
-
-#[test]
-fn template_plan_rejects_degenerate_templates() {
-    let tpl = Template::new(vec![5u8; 4], 2, 2).unwrap();
-    let err = TemplatePlan::from_view(tpl.view()).err().unwrap();
+fn unusable_templates_are_rejected() {
+    let flat = Template::new(vec![5u8; 400], 20, 20).unwrap();
+    assert!(matches!(
+        flat.compile(&CompileConfig::default()),
+        Err(CorrMatchError::DegenerateTemplate { .. })
+    ));
     assert_eq!(
-        err,
-        CorrMatchError::DegenerateTemplate {
-            reason: "zero variance",
-        }
+        Template::new(vec![0.0, f32::NAN], 2, 1).unwrap_err(),
+        CorrMatchError::NonFinitePixel
     );
 }
 
 #[test]
-fn compiled_template_trims_degenerate_coarsest_levels() {
-    // A one-pixel checkerboard: textured at level 0, flat after 2x2 averaging.
-    let tpl_width = 16;
-    let tpl_height = 16;
-    let tpl_data: Vec<u8> = (0..tpl_width * tpl_height)
-        .map(|i| (((i % tpl_width + i / tpl_width) % 2) * 200) as u8)
+fn pyramid_depth_follows_the_shorter_side() {
+    let template = |width: usize, height: usize| {
+        let data = (0..width * height)
+            .map(|i| ((i % width) / 16 * 40 + (i / width) / 16 * 25) as u8)
+            .collect();
+        Template::new(data, width, height).unwrap()
+    };
+    let levels = |t: &Template, cfg: CompileConfig| t.compile(&cfg).unwrap().num_levels();
+    let default = CompileConfig::default;
+    assert_eq!(levels(&template(96, 96), default()), 4);
+    assert_eq!(levels(&template(96, 32), default()), 2);
+    assert_eq!(levels(&template(32, 23), default()), 1);
+    assert_eq!(levels(&template(96, 96), default().with_max_levels(2)), 2);
+    // At half the size there is one level less.
+    let halved = default().with_scale(ScaleSearch::between(0.5, 1.0));
+    assert_eq!(levels(&template(96, 96), halved), 3);
+}
+
+#[test]
+fn fine_patterns_end_the_pyramid_early() {
+    let checkerboard = (0..64 * 64)
+        .map(|i| if (i / 64 + i % 64) % 2 == 0 { 20 } else { 220 })
         .collect();
-    let template = Template::new(tpl_data, tpl_width, tpl_height).unwrap();
-
-    let mut norot_cfg = CompileConfigNoRot::default();
-    norot_cfg.max_levels = 10;
-    let compiled = CompiledTemplate::compile_unrotated(&template, norot_cfg).unwrap();
-
+    let template = Template::<u8>::new(checkerboard, 64, 64).unwrap();
+    let compiled = template.compile(&CompileConfig::default()).unwrap();
     assert_eq!(compiled.num_levels(), 1);
 }
 
 #[test]
-fn compiled_rotated_skips_too_small_levels() {
-    let tpl_width = 4;
-    let tpl_height = 4;
-    let tpl_data: Vec<u8> = (0u8..16).collect();
-    let template = Template::new(tpl_data, tpl_width, tpl_height).unwrap();
-
-    let mut compile_cfg = CompileConfig::default();
-    compile_cfg.max_levels = 10;
-    compile_cfg.precompute_coarsest = false;
-    let compiled = CompiledTemplate::compile_rotated(&template, compile_cfg).unwrap();
-
-    assert!(compiled.num_levels() >= 1);
-    let (w, h) = compiled.level_size(compiled.num_levels() - 1).unwrap();
-    assert!(w >= 3 && h >= 3);
+fn invalid_configurations_are_reported_early() {
+    let template = Template::new((0..=255u8).collect(), 16, 16).unwrap();
+    let rotation = RotationSearch::default().with_min_step_deg(-1.0);
+    assert!(matches!(
+        template.compile(&CompileConfig::default().with_rotation(rotation)),
+        Err(CorrMatchError::InvalidConfig { .. })
+    ));
+    let too_fine = RotationSearch::default().with_min_step_deg(1e-5);
+    assert!(matches!(
+        template
+            .compile(&CompileConfig::default().with_rotation(too_fine.with_coarse_step_deg(1e-5))),
+        Err(CorrMatchError::InvalidConfig { .. })
+    ));
+    let compiled = template.compile(&CompileConfig::default()).unwrap();
+    assert!(matches!(
+        Matcher::new(compiled, MatchConfig::default().with_beam_width(0)),
+        Err(CorrMatchError::InvalidConfig { .. })
+    ));
 }

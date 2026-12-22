@@ -8,8 +8,8 @@ mod common;
 
 use common::{crop, quantize, render, Scene};
 use corrmatch::{
-    CompileConfig, CompileConfigNoRot, CompiledTemplate, ImageView, MatchConfig, Matcher, Metric,
-    RotationMode, Template,
+    CompileConfig, CompiledTemplate, ImageView, MatchConfig, Matcher, Metric, RotationSearch,
+    ScaleSearch, Template,
 };
 use criterion::{criterion_group, criterion_main, Criterion};
 use std::hint::black_box;
@@ -41,27 +41,32 @@ impl Fixture {
     }
 }
 
+fn matcher(compiled: CompiledTemplate, metric: Metric, parallel: bool) -> Matcher {
+    let cfg = MatchConfig::default()
+        .with_metric(metric)
+        .with_parallel(parallel);
+    Matcher::new(compiled, cfg).unwrap()
+}
+
 fn translation(template: &Template, metric: Metric, parallel: bool) -> Matcher {
-    let compiled =
-        CompiledTemplate::compile_unrotated(template, CompileConfigNoRot::default()).unwrap();
-    let mut cfg = MatchConfig::default();
-    cfg.metric = metric;
-    cfg.parallel = parallel;
-    Matcher::new(compiled).with_config(cfg)
+    let compiled = template.compile(&CompileConfig::default()).unwrap();
+    matcher(compiled, metric, parallel)
 }
 
 fn rotation(template: &Template, metric: Metric, parallel: bool) -> Matcher {
-    let compiled = CompiledTemplate::compile_rotated(template, CompileConfig::default()).unwrap();
-    let mut cfg = MatchConfig::default();
-    cfg.metric = metric;
-    cfg.rotation = RotationMode::Enabled;
-    cfg.parallel = parallel;
-    Matcher::new(compiled).with_config(cfg)
+    matcher(compile_rotation(template), metric, parallel)
 }
 
-/// Rotation compile and one search, i.e. the cost before any plan is cached.
 fn compile_rotation(template: &Template) -> CompiledTemplate {
-    CompiledTemplate::compile_rotated(template, CompileConfig::default()).unwrap()
+    let cfg = CompileConfig::default().with_rotation(RotationSearch::default());
+    template.compile(&cfg).unwrap()
+}
+
+fn rotation_and_scale(template: &Template) -> Matcher {
+    let cfg = CompileConfig::default()
+        .with_rotation(RotationSearch::between(-20.0, 20.0))
+        .with_scale(ScaleSearch::between(0.8, 1.2));
+    matcher(template.compile(&cfg).unwrap(), Metric::Zncc, false)
 }
 
 fn benches(c: &mut Criterion) {
@@ -70,7 +75,7 @@ fn benches(c: &mut Criterion) {
 
     let mut run = |name: &str, fixture: &Fixture, matcher: &Matcher| {
         c.bench_function(name, |b| {
-            b.iter(|| black_box(matcher.match_image(black_box(fixture.view())).unwrap()));
+            b.iter(|| black_box(matcher.best_match(black_box(fixture.view())).unwrap()));
         });
     };
     for side in [64, 128, 256] {
@@ -110,6 +115,11 @@ fn benches(c: &mut Criterion) {
         "rotation/zncc_parallel/128",
         &small,
         &rotation(&template, Metric::Zncc, true),
+    );
+    run(
+        "rotation_scale/zncc/128",
+        &small,
+        &rotation_and_scale(&template),
     );
     c.bench_function("compile/rotation/128", |b| {
         b.iter(|| black_box(compile_rotation(black_box(&template))));

@@ -48,9 +48,8 @@ fn scene(tw: usize, th: usize, center: (f64, f64), angle_deg: f64) -> Scene {
     Scene { image, template }
 }
 
-fn config(rotation: &str) -> String {
-    json!({ "match": { "rotation": rotation } }).to_string()
-}
+const UPRIGHT: &str = "{}";
+const ROTATED: &str = r#"{"compile": {"rotation": {}}}"#;
 
 fn run(scene: &Scene, tw: usize, th: usize, config: &str) -> Result<MatchResponse, String> {
     let out = match_template(&scene.image, WIDTH, HEIGHT, &scene.template, tw, th, config)?;
@@ -66,26 +65,21 @@ fn center_is_the_template_centre_and_angles_are_clockwise() {
             97.0 + (th as f64 - 1.0) / 2.0 % 1.0,
         );
         for angle in [0.0, 22.5, 90.0, -37.0, 173.0] {
-            let rotation = if angle == 0.0 { "disabled" } else { "enabled" };
-            let response = run(&scene(tw, th, center, angle), tw, th, &config(rotation)).unwrap();
+            let config = if angle == 0.0 { UPRIGHT } else { ROTATED };
+            let response = run(&scene(tw, th, center, angle), tw, th, config).unwrap();
             let found = response.matches[0];
             let context = format!("{tw}x{th} at {angle} deg: {found:?}, truth {center:?}");
 
-            // The parabolic sub-pixel fit is biased by up to ~0.3 px on these
-            // windows; a half-pixel convention error would still fail.
             assert!(
-                (f64::from(found.center_x) - center.0).abs() < 0.35,
+                (f64::from(found.center_x) - center.0).abs() < 0.2,
                 "{context}"
             );
             assert!(
-                (f64::from(found.center_y) - center.1).abs() < 0.35,
+                (f64::from(found.center_y) - center.1).abs() < 0.2,
                 "{context}"
             );
             let turn = (f64::from(found.angle_deg) - angle + 180.0).rem_euclid(360.0) - 180.0;
-            // One step of the finest angle grid (10 deg / 4): the coarse-to-fine
-            // angle search can stop a step short, notably near 90 deg on
-            // non-square templates.
-            assert!(turn.abs() <= 2.6, "{context}");
+            assert!(turn.abs() < 0.3, "{context}");
             assert!(
                 (found.center_x - found.x - (tw as f32 - 1.0) / 2.0).abs() < 1e-4,
                 "{context}"
@@ -110,10 +104,8 @@ fn region_matches_the_same_template_passed_as_a_buffer() {
         .copied()
         .collect();
     let region = [x as f64, y as f64, w as f64, h as f64];
-    let config = config("disabled");
-
-    let from_region = match_region(&image, WIDTH, HEIGHT, region, &config).unwrap();
-    let from_buffer = match_template(&image, WIDTH, HEIGHT, &crop, w, h, &config).unwrap();
+    let from_region = match_region(&image, WIDTH, HEIGHT, region, UPRIGHT).unwrap();
+    let from_buffer = match_template(&image, WIDTH, HEIGHT, &crop, w, h, UPRIGHT).unwrap();
 
     assert_eq!(from_region, from_buffer);
     let response: MatchResponse = serde_json::from_str(&from_region).unwrap();
@@ -127,8 +119,8 @@ fn a_small_region_matches_with_the_default_config() {
     let image = scene(48, 33, (101.5, 97.0), 0.0).image;
     let out = match_region(&image, WIDTH, HEIGHT, [90.0, 85.0, 40.0, 30.0], "{}").unwrap();
     let found = serde_json::from_str::<MatchResponse>(&out).unwrap().matches[0];
-    assert!((found.x - 90.0).abs() < 0.35, "{found:?}");
-    assert!((found.y - 85.0).abs() < 0.35, "{found:?}");
+    assert!((found.x - 90.0).abs() < 0.1, "{found:?}");
+    assert!((found.y - 85.0).abs() < 0.1, "{found:?}");
     assert!(found.score > 0.99, "{found:?}");
 }
 
@@ -138,16 +130,12 @@ fn default_config_round_trips_exactly() {
     let document: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(document["match"]["min_score"], Value::Null);
     assert_eq!(document["match"]["metric"], "zncc");
-    assert_eq!(document["match"]["rotation"], "disabled");
+    assert_eq!(document["compile"]["rotation"], Value::Null);
     assert_eq!(document["top_k"], 1);
 
     let parsed = parse_config(&text).unwrap();
-    assert_eq!(parsed.matching.min_score, f32::NEG_INFINITY);
     assert_eq!(serde_json::to_string(&parsed).unwrap(), text);
-    assert_eq!(
-        parse_config("{}").unwrap().matching.min_score,
-        f32::NEG_INFINITY
-    );
+    assert_eq!(parse_config("{}").unwrap(), parsed);
 }
 
 #[test]
@@ -164,18 +152,23 @@ fn bad_configs_are_rejected_with_a_message() {
         ),
         (r#"{"match": {"beam_width": 0}}"#, "beam_width"),
         (r#"{"match": {"min_score": 1e39}}"#, "min_score"),
-        (
-            r#"{"match": {"per_angle_topk": 4000000000}}"#,
-            "match.per_angle_topk",
-        ),
+        (r#"{"match": {"beam_width": 5000}}"#, "match.beam_width"),
         (r#"{"top_k": 0}"#, "top_k"),
         (r#"{"top_k": 1000000000}"#, "top_k"),
         (r#"{"compile": {"max_levels": 0}}"#, "max_levels"),
-        (r#"{"compile": {"min_step_deg": 1e-30}}"#, "min_step_deg"),
         (
-            r#"{"compile": {"coarse_step_deg": 1e39}}"#,
-            "coarse_step_deg",
+            r#"{"compile": {"rotation": {"min_step_deg": 0.01}}}"#,
+            "compile.rotation.min_step_deg",
         ),
+        (
+            r#"{"compile": {"rotation": {"coarse_step_deg": 1e39}}}"#,
+            "rotation steps",
+        ),
+        (
+            r#"{"compile": {"scale": {"min_step": 1e-9}}}"#,
+            "compile.scale.min_step",
+        ),
+        (r#"{"compile": {"scale": {"max": 3}}}"#, "scale range"),
     ] {
         let message = parse_config(config).unwrap_err();
         assert!(message.contains(expected), "{config}: {message}");
@@ -226,20 +219,17 @@ fn bad_inputs_are_rejected_with_a_message() {
     ] {
         expect(match_region(&image, WIDTH, HEIGHT, region, "{}"), expected);
     }
-    let big = vec![0u8; 1024 * 1024];
-    let mut texture = big.clone();
-    for (i, value) in texture.iter_mut().enumerate() {
-        *value = (i * 31 % 251) as u8;
-    }
     expect(
-        match_region(
-            &texture,
-            1024,
-            1024,
-            [0.0, 0.0, 512.0, 512.0],
-            r#"{"match": {"rotation": "enabled", "max_image_levels": 1}}"#,
+        match_template(
+            &image,
+            WIDTH,
+            HEIGHT,
+            template,
+            16,
+            16,
+            r#"{"match": {"region": {"x": 200, "y": 0, "width": 41, "height": 9}}}"#,
         ),
-        "rotation search too large",
+        "roi out of bounds",
     );
 }
 
@@ -255,9 +245,9 @@ fn degenerate_sizes_never_panic() {
     let texture = |n: usize| -> Vec<u8> { (0..n).map(|i| (i * 89 % 251) as u8).collect() };
     let configs = [
         r#"{}"#,
-        r#"{"top_k": 5, "match": {"metric": "ssd", "nms_radius": 0}}"#,
-        r#"{"match": {"rotation": "enabled"}}"#,
-        r#"{"match": {"rotation": "enabled", "metric": "ssd", "roi_radius": 0}}"#,
+        r#"{"top_k": 5, "match": {"metric": "ssd", "min_distance": 0}}"#,
+        r#"{"compile": {"rotation": {}, "scale": {}}}"#,
+        r#"{"compile": {"rotation": {}}, "match": {"metric": "ssd", "roi_radius": 1}}"#,
     ];
     let sizes = [1usize, 2, 3, 4, 7, 16];
     for w in sizes {
@@ -311,8 +301,7 @@ fn synthetic_cases_match_their_ground_truth() {
         let cli = read_json(file("cli_config"));
         let config = json!({
             "compile": cli["compile"],
-            "match": cli["match"],
-            "top_k": cli["topk"],
+            "top_k": cli["top_k"],
         });
         let out = match_template(
             image.as_raw(),
@@ -329,15 +318,15 @@ fn synthetic_cases_match_their_ground_truth() {
         let value = |key: &str| truth[key].as_f64().unwrap();
 
         assert!(
-            (f64::from(found.x) - value("x")).abs() < 1.0,
+            (f64::from(found.x) - value("x")).abs() < 0.5,
             "{id}: {found:?}"
         );
         assert!(
-            (f64::from(found.y) - value("y")).abs() < 1.0,
+            (f64::from(found.y) - value("y")).abs() < 0.5,
             "{id}: {found:?}"
         );
         assert!(
-            (f64::from(found.angle_deg) - value("angle_deg")).abs() < 2.0,
+            (f64::from(found.angle_deg) - value("angle_deg")).abs() < 0.5,
             "{id}: {found:?}"
         );
         assert!(found.score > 0.95, "{id}: {found:?}");
