@@ -13,9 +13,10 @@ pub(crate) mod window;
 
 use crate::image::ImageView;
 use crate::pixel::sealed::{Sample, WindowRow};
-use crate::template::plan::{TemplatePlan, BLOCK};
+use crate::template::plan::TemplatePlan;
 #[cfg(feature = "simd")]
 use multiversion::multiversion;
+use std::ops::AddAssign;
 
 /// Matching metric.
 #[non_exhaustive]
@@ -221,17 +222,18 @@ macro_rules! impl_sample {
     };
 }
 
-/// Correlates run by run: the fastest order when runs are long.
+/// Correlates run by run, one placement after the other: the fastest order for
+/// integers when runs are long or placements few.
 #[inline(always)]
-fn correlate_runs<P: Copy, S: Copy + Default + std::ops::AddAssign>(
+fn correlate_runs<P: Copy>(
     image: ImageView<'_, P>,
     plan: &TemplatePlan<P>,
     x0: usize,
     y: usize,
-    out: &mut [S],
-    dot: impl Fn(&[P], &[P]) -> S,
+    out: &mut [u64],
+    dot: impl Fn(&[P], &[P]) -> u64,
 ) {
-    out.fill(S::default());
+    out.fill(0);
     for run in plan.runs() {
         let row = image
             .row(y + run.y as usize)
@@ -244,40 +246,56 @@ fn correlate_runs<P: Copy, S: Copy + Default + std::ops::AddAssign>(
     }
 }
 
-/// Correlates integer pixels, using zero-padded blocks if the plan has them.
+/// Correlates `N` neighbouring placements at once, multiplying each template
+/// pixel with `N` image pixels: the fastest order when runs are short.
 ///
-/// A block may extend past its run, into the next image row or the row padding.
-/// Those pixels are multiplied by zero, so only the end of the buffer needs
-/// care.
+/// `flush` moves the partial sums `A` into the result before they can overflow,
+/// given the number of pixels they hold and the length of the next run.
+/// Requires `out.len() >= N`. The sum for a placement does not depend on `N` or
+/// on where a group starts, so the last group may overlap the one before it.
 #[inline(always)]
-fn correlate_int<P: Copy>(
+fn correlate_groups<const N: usize, P, A, S>(
     image: ImageView<'_, P>,
     plan: &TemplatePlan<P>,
     x0: usize,
     y: usize,
-    out: &mut [u64],
-    dot_block: impl Fn(&[P; BLOCK], &[P; BLOCK]) -> u64,
-    dot: impl Fn(&[P], &[P]) -> u64,
-) {
-    let mut done = 0;
-    if let Some(last) = plan.blocks().last() {
-        let stride = image.stride();
-        let data = image.as_slice();
-        let first = y * stride + x0;
-        let last = first + last.y as usize * stride + last.x as usize + BLOCK;
-        done = (data.len() + 1).saturating_sub(last).min(out.len());
-        for (i, out) in out[..done].iter_mut().enumerate() {
-            let mut total = 0;
-            for block in plan.blocks() {
-                let at = first + i + block.y as usize * stride + block.x as usize;
-                let window = data[at..].first_chunk().expect("block inside the buffer");
-                total += dot_block(window, &block.pixels);
+    out: &mut [S],
+    flush: impl Fn(usize, usize) -> bool,
+    product: impl Fn(P, P) -> A,
+) where
+    P: Copy,
+    A: Copy + Default + AddAssign,
+    S: Copy + Default + AddAssign + From<A>,
+{
+    let last = out.len() - N;
+    for i in (0..last).step_by(N).chain([last]) {
+        let mut total = [S::default(); N];
+        let mut partial = [A::default(); N];
+        let mut held = 0;
+        for run in plan.runs() {
+            let tpl = plan.run_pixels(run);
+            if flush(held, tpl.len()) {
+                for (total, partial) in total.iter_mut().zip(&mut partial) {
+                    *total += S::from(std::mem::take(partial));
+                }
+                held = 0;
             }
-            *out = total;
+            held += tpl.len();
+            let row = image
+                .row(y + run.y as usize)
+                .expect("placement fits the image");
+            let row = &row[x0 + i + run.x as usize..][..tpl.len() + N - 1];
+            for (window, &tpl) in row.windows(N).zip(tpl) {
+                let window: &[P; N] = window.try_into().expect("window of N pixels");
+                for (partial, &pixel) in partial.iter_mut().zip(window) {
+                    *partial += product(pixel, tpl);
+                }
+            }
         }
-    }
-    if done < out.len() {
-        correlate_runs(image, plan, x0 + done, y, &mut out[done..], dot);
+        for ((out, total), partial) in out[i..i + N].iter_mut().zip(total).zip(partial) {
+            *out = total;
+            *out += S::from(partial);
+        }
     }
 }
 
@@ -289,22 +307,25 @@ fn correlate_u8(
     y: usize,
     out: &mut [u64],
 ) {
-    let product = |(&a, &b): (&u8, &u8)| u32::from(a) * u32::from(b);
-    correlate_int(
-        image,
-        plan,
-        x0,
-        y,
-        out,
-        |a, b| u64::from(a.iter().zip(b).map(product).sum::<u32>()),
-        // 2^16 products of `u8` fit in `u32`.
-        |a, b| {
-            a.chunks(1 << 16)
-                .zip(b.chunks(1 << 16))
-                .map(|(a, b)| u64::from(a.iter().zip(b).map(product).sum::<u32>()))
-                .sum()
-        },
-    );
+    /// This many products of `u8` fit in `u32`.
+    const MAX_TERMS: usize = 1 << 16;
+    const GROUP: usize = 32;
+    if out.len() >= GROUP && plan.has_short_runs(32, MAX_TERMS) {
+        let flush = |held, next| held + next > MAX_TERMS;
+        correlate_groups::<GROUP, _, u32, _>(image, plan, x0, y, out, flush, |a, b| {
+            u32::from(u16::from(a) * u16::from(b))
+        });
+        return;
+    }
+    correlate_runs(image, plan, x0, y, out, |a, b| {
+        a.chunks(MAX_TERMS)
+            .zip(b.chunks(MAX_TERMS))
+            .map(|(a, b)| {
+                let products = a.iter().zip(b).map(|(&a, &b)| u32::from(a) * u32::from(b));
+                u64::from(products.sum::<u32>())
+            })
+            .sum()
+    });
 }
 
 #[inline(always)]
@@ -315,20 +336,14 @@ fn correlate_u16(
     y: usize,
     out: &mut [u64],
 ) {
-    let product = |(&a, &b): (&u16, &u16)| u64::from(u32::from(a) * u32::from(b));
-    correlate_int(
-        image,
-        plan,
-        x0,
-        y,
-        out,
-        |a, b| a.iter().zip(b).map(product).sum(),
-        |a, b| a.iter().zip(b).map(product).sum(),
-    );
+    correlate_runs(image, plan, x0, y, out, |a, b| {
+        let products = a.iter().zip(b).map(|(&a, &b)| u32::from(a) * u32::from(b));
+        products.map(u64::from).sum()
+    });
 }
 
-/// `f32` sums depend on the order of additions, so there is one fixed order:
-/// eight interleaved `f64` lanes per run, then the remainder.
+/// `f32` sums depend on the order of additions. Here every placement adds up its
+/// pixels in scan order, whatever the group size.
 #[inline(always)]
 fn correlate_f32(
     image: ImageView<'_, f32>,
@@ -337,21 +352,14 @@ fn correlate_f32(
     y: usize,
     out: &mut [f64],
 ) {
-    const LANES: usize = 8;
-    correlate_runs(image, plan, x0, y, out, |a, b| {
-        let (a, a_tail) = a.as_chunks::<LANES>();
-        let (b, b_tail) = b.as_chunks::<LANES>();
-        let mut acc = [0.0f64; LANES];
-        for (a, b) in a.iter().zip(b) {
-            for lane in 0..LANES {
-                acc[lane] += f64::from(a[lane]) * f64::from(b[lane]);
-            }
-        }
-        let tail = a_tail.iter().zip(b_tail);
-        tail.fold(acc.iter().sum(), |sum: f64, (&a, &b)| {
-            sum + f64::from(a) * f64::from(b)
-        })
-    });
+    let product = |a, b| f64::from(a) * f64::from(b);
+    let never = |_, _| false;
+    match out.len() {
+        0 => {}
+        1..8 => correlate_groups::<1, _, f64, _>(image, plan, x0, y, out, never, product),
+        8..16 => correlate_groups::<8, _, f64, _>(image, plan, x0, y, out, never, product),
+        _ => correlate_groups::<16, _, f64, _>(image, plan, x0, y, out, never, product),
+    }
 }
 
 impl_sample!(

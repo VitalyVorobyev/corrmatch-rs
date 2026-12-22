@@ -5,6 +5,7 @@ use crate::image::ImageView;
 use crate::kernel::scan::{Placements, ScoreParams, Scorer};
 use crate::kernel::window::WindowSums;
 use crate::kernel::Metric;
+use crate::pixel::sealed::Sample;
 use crate::pixel::Pixel;
 use crate::template::plan::TemplatePlan;
 use rand::rngs::StdRng;
@@ -31,7 +32,11 @@ fn random_case<P: Pixel>(rng: &mut StdRng, max: f32, full_mask: bool) -> Case<P>
             .map(|_| match rng.random_range(0..4) {
                 0 => P::from_f32(max),
                 1 => P::from_f32(0.0),
-                _ => P::from_f32((rng.random::<f32>() * max).floor()),
+                _ => P::from_f32(if max > 1.0 {
+                    (rng.random::<f32>() * max).floor()
+                } else {
+                    rng.random::<f32>() * max
+                }),
             })
             .collect()
     };
@@ -138,11 +143,40 @@ fn f32_scores_match_the_reference() {
     check_scores::<f32>(1000.0, 1e-6);
 }
 
+/// Scoring one placement uses another code path than scoring a long row.
 #[test]
 fn scores_do_not_depend_on_the_region_or_on_neighbouring_placements() {
+    check_single_placements::<u8>(255.0);
+    check_single_placements::<u16>(65535.0);
+    check_single_placements::<f32>(0.37);
+}
+
+/// More saturated pixels than fit into one 32-bit partial sum.
+#[test]
+fn large_saturated_masks_do_not_overflow() {
+    const SIDE: usize = 420;
+    const WIDTH: usize = SIDE + 40;
+    let mut data = vec![255u8; WIDTH * SIDE];
+    data[0] = 0;
+    let image = ImageView::from_slice(&data, WIDTH, SIDE).unwrap();
+    let mask: Vec<u8> = (0..SIDE * SIDE)
+        .map(|i| u8::from(i % SIDE % 4 != 3))
+        .collect();
+    let template = vec![255u8; SIDE * SIDE];
+    let template = ImageView::from_slice(&template, SIDE, SIDE).unwrap();
+    let plan = TemplatePlan::from_mask(template, &mask).unwrap();
+    let pixels = mask.iter().map(|&m| u64::from(m)).sum::<u64>();
+    assert!(pixels > 2 << 16);
+    let mut dot = [0u64; 41];
+    u8::correlate_row(image, &plan, 0, 0, &mut dot);
+    assert_eq!(dot[0], (pixels - 1) * 255 * 255);
+    assert!(dot[1..].iter().all(|&v| v == pixels * 255 * 255));
+}
+
+fn check_single_placements<P: Pixel>(max: f32) {
     let mut rng = StdRng::seed_from_u64(8);
     for _ in 0..60 {
-        let case = random_case::<u8>(&mut rng, 255.0, false);
+        let case = random_case::<P>(&mut rng, max, false);
         let image = ImageView::new(&case.data, case.width, case.height, case.stride).unwrap();
         let template = ImageView::from_slice(&case.template, case.size.0, case.size.1).unwrap();
         let plan = TemplatePlan::from_mask(template, &case.mask).unwrap();

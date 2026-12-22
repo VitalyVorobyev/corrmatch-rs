@@ -18,20 +18,6 @@ pub(crate) struct Run {
     pub(crate) start: u32,
 }
 
-/// Pixels per [`Block`].
-pub(crate) const BLOCK: usize = 16;
-
-/// Plans whose longest run exceeds this are correlated run by run.
-const MAX_BLOCKED_RUN: u32 = 2 * BLOCK as u32;
-
-/// Part of a run, padded with zeros to a fixed length.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Block<P> {
-    pub(crate) y: u32,
-    pub(crate) x: u32,
-    pub(crate) pixels: [P; BLOCK],
-}
-
 /// A template at one pyramid level and pose: its pixels, packed run after run,
 /// and the sums every score needs.
 #[derive(Clone, Debug)]
@@ -41,28 +27,7 @@ pub struct TemplatePlan<P> {
     height: usize,
     runs: Vec<Run>,
     pixels: Vec<P>,
-    /// The runs again, cut into padded blocks; only for short runs of integer
-    /// pixels, where this layout is faster.
-    blocks: Vec<Block<P>>,
     stats: TemplateStats,
-}
-
-fn cut_blocks<P: Pixel>(runs: &[Run], pixels: &[P]) -> Vec<Block<P>> {
-    let mut blocks = Vec::new();
-    for run in runs {
-        let start = run.start as usize;
-        let parts = pixels[start..start + run.len as usize].chunks(BLOCK);
-        for (part, x) in parts.zip((run.x..).step_by(BLOCK)) {
-            let mut pixels = [P::default(); BLOCK];
-            pixels[..part.len()].copy_from_slice(part);
-            blocks.push(Block {
-                y: run.y,
-                x,
-                pixels,
-            });
-        }
-    }
-    blocks
 }
 
 impl<P: Pixel> TemplatePlan<P> {
@@ -115,13 +80,6 @@ impl<P: Pixel> TemplatePlan<P> {
             })
             .collect();
 
-        let blocked = P::EXACT && runs.iter().all(|run| run.len <= MAX_BLOCKED_RUN);
-        let blocks = if blocked {
-            cut_blocks(&runs, &pixels)
-        } else {
-            Vec::new()
-        };
-
         let (sum, sumsq) = pixels.iter().fold((0.0f64, 0.0f64), |(s, q), &v| {
             let v = f64::from(v.to_f32());
             (s + v, q + v * v)
@@ -133,7 +91,6 @@ impl<P: Pixel> TemplatePlan<P> {
             height: (y_max - y_min) as usize + 1,
             runs,
             pixels,
-            blocks,
             stats: TemplateStats {
                 count,
                 sum,
@@ -192,9 +149,7 @@ impl<P: Pixel> TemplatePlan<P> {
 
     /// Approximate heap memory in bytes.
     pub(crate) fn memory(&self) -> usize {
-        std::mem::size_of_val(&self.pixels[..])
-            + std::mem::size_of_val(&self.blocks[..])
-            + std::mem::size_of_val(&self.runs[..])
+        std::mem::size_of_val(&self.pixels[..]) + std::mem::size_of_val(&self.runs[..])
     }
 
     /// Standard deviation of the template pixels.
@@ -208,8 +163,9 @@ impl<P> TemplatePlan<P> {
         &self.runs
     }
 
-    pub(crate) fn blocks(&self) -> &[Block<P>] {
-        &self.blocks
+    /// Whether runs are short on average and all below `longest` pixels.
+    pub(crate) fn has_short_runs(&self, average: usize, longest: usize) -> bool {
+        self.pixels.len() <= average * self.runs.len() && self.width <= longest
     }
 
     pub(crate) fn run_pixels(&self, run: &Run) -> &[P] {
