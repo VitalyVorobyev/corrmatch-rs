@@ -27,6 +27,9 @@ use std::sync::Arc;
 /// Matching metric selector.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum Metric {
     /// Zero-mean normalized cross-correlation (higher is better, roughly [-1, 1]).
     Zncc,
@@ -37,6 +40,9 @@ pub enum Metric {
 /// Controls whether rotation is searched.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum RotationMode {
     /// Skip rotation and use the unmasked fast path.
     Disabled,
@@ -47,6 +53,9 @@ pub enum RotationMode {
 /// Configuration for the coarse-to-fine matcher pipeline.
 #[non_exhaustive]
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "serde", serde(default, deny_unknown_fields))]
 pub struct MatchConfig {
     /// Matching metric to use.
     pub metric: Metric,
@@ -54,19 +63,24 @@ pub struct MatchConfig {
     pub rotation: RotationMode,
     /// Enables parallel search when the `rayon` feature is available.
     ///
-    /// When the feature is disabled, this flag is ignored and execution stays sequential.
+    /// Without the `rayon` feature, `true` is rejected with
+    /// [`CorrMatchError::ParallelUnavailable`].
     pub parallel: bool,
-    /// Maximum pyramid levels to build for the image.
+    /// Upper bound on pyramid levels to search. The search never goes deeper
+    /// than the compiled template, whose shorter side stays at least 8 px.
+    #[cfg_attr(feature = "schemars", schemars(range(min = 1)))]
     pub max_image_levels: usize,
     /// Beam width kept per level after merge and NMS.
+    #[cfg_attr(feature = "schemars", schemars(range(min = 1)))]
     pub beam_width: usize,
-    /// Top-M peaks per angle at the coarsest level.
-    ///
-    /// Ignored when rotation is disabled.
+    /// Top-M peaks kept per angle (a single angle when rotation is disabled).
+    #[cfg_attr(feature = "schemars", schemars(range(min = 1)))]
     pub per_angle_topk: usize,
     /// Spatial NMS radius in pixels for the current level.
+    #[cfg_attr(feature = "schemars", schemars(extend("x-unit" = "px")))]
     pub nms_radius: usize,
     /// Refinement ROI radius in pixels for the current level.
+    #[cfg_attr(feature = "schemars", schemars(extend("x-unit" = "px")))]
     pub roi_radius: usize,
     /// Angle neighborhood half-range in multiples of the grid step.
     ///
@@ -75,9 +89,32 @@ pub struct MatchConfig {
     /// Minimum variance for image patches.
     ///
     /// Ignored for SSD.
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0)))]
     pub min_var_i: f32,
-    /// Minimum score threshold (discard below this value).
+    /// Minimum score, applied at every pyramid level; `null` in JSON
+    /// (`NEG_INFINITY`) disables it.
+    #[cfg_attr(feature = "serde", serde(with = "min_score_serde"))]
+    #[cfg_attr(feature = "schemars", schemars(with = "Option<f32>"))]
     pub min_score: f32,
+}
+
+/// JSON has no infinity, so the default `min_score` (`NEG_INFINITY`, meaning
+/// "no threshold") is written as `null` and read back from `null`.
+#[cfg(feature = "serde")]
+mod min_score_serde {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(value: &f32, serializer: S) -> Result<S::Ok, S::Error> {
+        if *value == f32::NEG_INFINITY {
+            serializer.serialize_none()
+        } else {
+            serializer.serialize_f32(*value)
+        }
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f32, D::Error> {
+        Ok(Option::<f32>::deserialize(deserializer)?.unwrap_or(f32::NEG_INFINITY))
+    }
 }
 
 impl Default for MatchConfig {
@@ -140,6 +177,8 @@ impl MatchConfig {
 
 /// Match result for the finest pyramid level.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct Match {
     /// Refined top-left x coordinate of the template placement (level 0).
     pub x: f32,

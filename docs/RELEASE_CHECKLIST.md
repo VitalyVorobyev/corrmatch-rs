@@ -1,15 +1,14 @@
-# Release checklist (crates.io + PyPI)
+# Release checklist (crates.io + PyPI + npm)
 
 This is a practical checklist for cutting a tagged release and publishing both:
 - the Rust crate `corrmatch` to crates.io
 - the Python package `corrmatch` (from `crates/corrmatch-py/`) to PyPI
+- the WASM package `@vitavision/corrmatch` (from `crates/corrmatch-wasm/`) to npm
 
 ## 1) Prep
 
-- Bump versions in all three crates and the Python project file:
-  - `crates/corrmatch/Cargo.toml`
-  - `crates/corrmatch-cli/Cargo.toml`
-  - `crates/corrmatch-py/Cargo.toml`
+- Bump the version in the two places that hold it (all crates inherit the first):
+  - `[workspace.package]` in the root `Cargo.toml`
   - `crates/corrmatch-py/pyproject.toml`
 - Update `CHANGELOG.md` for the release version/date.
 - Run quality gates:
@@ -71,7 +70,31 @@ Notes:
 - For real releases, prefer CI that builds wheels for Linux/Windows/macOS and uploads them to PyPI.
 - Ensure the Python package version matches the Rust crate version.
 
-## 4) Tag and GitHub release
+## 4) npm (WASM)
+
+Local build and checks (the CI `WASM package` job runs the same):
+
+```bash
+cargo xtask emit-schemas --check   # without --check to regenerate
+cargo test -p corrmatch-wasm
+wasm-pack build crates/corrmatch-wasm --target web --release
+scripts/bundle-npm-schemas.sh
+scripts/check-npm-pack.sh
+node scripts/smoke-npm.mjs
+```
+
+Pushing a `v*` tag runs `.github/workflows/release-npm.yml`, which publishes
+`@vitavision/corrmatch` through npm trusted publishing (no token). The tag must
+equal the crate version; a tag with a pre-release suffix (`-rc.1`) is published
+under the `next` dist-tag.
+
+One-time setup: trusted publishing can only be configured for an existing
+package, so the first version is published by hand with `npm publish`. Then add
+the trusted publisher in the package settings on npmjs.com (repository
+`VitalyVorobyev/corrmatch-rs`, workflow `release-npm.yml`, environment `npm`)
+and create the `npm` environment on GitHub.
+
+## 5) Tag and GitHub release
 
 - Tag `vX.Y.Z` and push the tag.
 - Verify CI status (Rust + Python).

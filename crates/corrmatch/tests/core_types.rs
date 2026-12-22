@@ -130,18 +130,19 @@ fn template_plan_rejects_degenerate_templates() {
 
 #[test]
 fn compiled_template_trims_degenerate_coarsest_levels() {
-    let tpl_width = 4;
-    let tpl_height = 4;
-    let tpl_data: Vec<u8> = (0u8..16).collect();
+    // A one-pixel checkerboard: textured at level 0, flat after 2x2 averaging.
+    let tpl_width = 16;
+    let tpl_height = 16;
+    let tpl_data: Vec<u8> = (0..tpl_width * tpl_height)
+        .map(|i| (((i % tpl_width + i / tpl_width) % 2) * 200) as u8)
+        .collect();
     let template = Template::new(tpl_data, tpl_width, tpl_height).unwrap();
 
     let mut norot_cfg = CompileConfigNoRot::default();
     norot_cfg.max_levels = 10;
     let compiled = CompiledTemplate::compile_unrotated(&template, norot_cfg).unwrap();
 
-    assert_eq!(compiled.num_levels(), 2);
-    let (w, h) = compiled.level_size(compiled.num_levels() - 1).unwrap();
-    assert_eq!((w, h), (2, 2));
+    assert_eq!(compiled.num_levels(), 1);
 }
 
 #[test]

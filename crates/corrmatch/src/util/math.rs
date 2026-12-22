@@ -17,6 +17,16 @@ pub(crate) fn deg_to_rad(angle_deg: f32) -> f32 {
     angle_deg.to_radians()
 }
 
+/// Returns `sum((v - mean)^2)` of a window from its exact integer sums.
+///
+/// The subtraction happens in `f64`. Accumulating and subtracting in `f32`
+/// loses the variance of large or low-contrast windows: the two terms agree in
+/// most of their digits, and ZNCC scores then fall far outside `[-1, 1]`.
+pub(crate) fn centered_sumsq(sum: u64, sumsq: u64, count: f64) -> f32 {
+    let sum = sum as f64;
+    (sumsq as f64 - sum * sum / count) as f32
+}
+
 /// Computes sine and cosine for an angle in degrees.
 pub(crate) fn sin_cos_deg(angle_deg: f32) -> (f32, f32) {
     let radians = deg_to_rad(angle_deg);

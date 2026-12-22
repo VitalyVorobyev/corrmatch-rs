@@ -2,6 +2,7 @@ use crate::candidate::topk::{Peak, TopK};
 use crate::image::integral::IntegralImages;
 use crate::kernel::{Kernel, ScanParams, ScanRoi};
 use crate::template::TemplatePlan;
+use crate::util::math::centered_sumsq;
 use crate::util::CorrMatchResult;
 use crate::ImageView;
 
@@ -34,14 +35,14 @@ impl ZnccUnmaskedScalar {
             return Ok(Vec::new());
         }
         let t_prime = tpl.zero_mean();
-        let n = (tpl_width * tpl_height) as f32;
+        let n = (tpl_width * tpl_height) as f64;
 
         let mut topk_buf = TopK::new(params.topk);
         for y in roi.y0..=roi.y1 {
             for x in roi.x0..=roi.x1 {
                 let mut dot = 0.0f32;
-                let mut sum_i = 0.0f32;
-                let mut sum_i2 = 0.0f32;
+                let mut sum_i = 0u64;
+                let mut sum_i2 = 0u64;
 
                 for ty in 0..tpl_height {
                     // Invariant: roi.y1 <= img_height - tpl_height (enforced by
@@ -50,14 +51,14 @@ impl ZnccUnmaskedScalar {
                     let base = ty * tpl_width;
                     for tx in 0..tpl_width {
                         let idx = base + tx;
-                        let value = img_row[x + tx] as f32;
-                        dot += t_prime[idx] * value;
-                        sum_i += value;
-                        sum_i2 += value * value;
+                        let value = img_row[x + tx];
+                        dot += t_prime[idx] * f32::from(value);
+                        sum_i += u64::from(value);
+                        sum_i2 += u64::from(value) * u64::from(value);
                     }
                 }
 
-                let var_i = sum_i2 - (sum_i * sum_i) / n;
+                let var_i = centered_sumsq(sum_i, sum_i2, n);
                 if var_i <= params.min_var_i {
                     continue;
                 }
@@ -128,14 +129,11 @@ impl ZnccUnmaskedScalar {
             return Ok(Vec::new());
         }
         let t_prime = tpl.zero_mean();
-        let n = (tpl_width * tpl_height) as f32;
 
         let mut topk_buf = TopK::new(params.topk);
         for y in roi.y0..=roi.y1 {
             for x in roi.x0..=roi.x1 {
-                let sum_i = integrals.sum_rect(x, y, tpl_width, tpl_height);
-                let sum_i2 = integrals.sumsq_rect(x, y, tpl_width, tpl_height);
-                let var_i = sum_i2 - (sum_i * sum_i) / n;
+                let var_i = integrals.centered_sumsq_rect(x, y, tpl_width, tpl_height);
                 if var_i <= params.min_var_i {
                     continue;
                 }
@@ -215,11 +213,11 @@ impl Kernel for ZnccUnmaskedScalar {
             return f32::NEG_INFINITY;
         }
         let t_prime = tpl.zero_mean();
-        let n = (tpl_width * tpl_height) as f32;
+        let n = (tpl_width * tpl_height) as f64;
 
         let mut dot = 0.0f32;
-        let mut sum_i = 0.0f32;
-        let mut sum_i2 = 0.0f32;
+        let mut sum_i = 0u64;
+        let mut sum_i2 = 0u64;
 
         for ty in 0..tpl_height {
             // Invariant: score_at is called with y <= img_height - tpl_height,
@@ -228,14 +226,14 @@ impl Kernel for ZnccUnmaskedScalar {
             let base = ty * tpl_width;
             for tx in 0..tpl_width {
                 let idx = base + tx;
-                let value = img_row[x + tx] as f32;
-                dot += t_prime[idx] * value;
-                sum_i += value;
-                sum_i2 += value * value;
+                let value = img_row[x + tx];
+                dot += t_prime[idx] * f32::from(value);
+                sum_i += u64::from(value);
+                sum_i2 += u64::from(value) * u64::from(value);
             }
         }
 
-        let var_i = sum_i2 - (sum_i * sum_i) / n;
+        let var_i = centered_sumsq(sum_i, sum_i2, n);
         if var_i <= min_var_i {
             return f32::NEG_INFINITY;
         }

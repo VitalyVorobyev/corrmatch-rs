@@ -70,3 +70,42 @@ jobs:
 
       - name: cargo test (default features)
         run: cargo test --workspace
+
+  wasm:
+    name: WASM package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          lfs: true
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      - name: Check the committed request schema is up to date
+        run: cargo xtask emit-schemas --check
+
+      - name: Native tests of the WASM crate
+        run: cargo test -p corrmatch-wasm
+
+      - name: Install wasm-pack
+        run: curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
+
+      - name: Build WASM package
+        run: wasm-pack build crates/corrmatch-wasm --target web --release
+
+      # Same packaging as release-npm.yml.
+      - name: Bundle JSON Schemas into the package
+        run: scripts/bundle-npm-schemas.sh
+
+      - name: Assert the npm tarball contains the expected files
+        run: scripts/check-npm-pack.sh
+
+      - name: Smoke-test the built package in Node
+        run: node scripts/smoke-npm.mjs

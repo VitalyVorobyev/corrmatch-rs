@@ -85,6 +85,23 @@ CompiledTemplate::compile_unrotated(&template, CompileConfigNoRot::default())
 # }
 ```
 
+## JavaScript / WebAssembly (`@vitavision/corrmatch`)
+The `corrmatch-wasm` crate is published to npm for in-browser matching.
+
+```bash
+npm install @vitavision/corrmatch
+```
+
+API, coordinate convention and configuration notes (including the pyramid depth
+for small templates) are in `crates/corrmatch-wasm/README.md`. Build and check
+it locally with:
+
+```bash
+wasm-pack build crates/corrmatch-wasm --target web --release
+node scripts/smoke-npm.mjs
+cargo xtask emit-schemas --check
+```
+
 ## CLI (corrmatch-cli)
 The workspace includes a JSON-driven CLI.
 
@@ -114,6 +131,8 @@ config is at `crates/corrmatch-cli/config.example.json`.
 - `rayon`: parallel search execution.
 - `simd`: SIMD-accelerated kernels (currently: unmasked translation-only path).
 - `image-io`: file I/O helpers via the `image` crate.
+- `serde`: `Serialize`/`Deserialize` for the config and result types.
+- `schemars`: `JsonSchema` for the same types (implies `serde`).
 
 ## Python bindings (corrmatch-py)
 The workspace includes PyO3 bindings in `corrmatch-py`.

@@ -1,0 +1,208 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "MatchRequestConfig",
+  "description": "Everything a match request can configure.",
+  "type": "object",
+  "properties": {
+    "compile": {
+      "description": "Template preparation. With rotation disabled only `max_levels` is used.",
+      "$ref": "#/$defs/CompileConfig",
+      "default": {
+        "max_levels": 6,
+        "coarse_step_deg": 10.0,
+        "min_step_deg": 0.5,
+        "fill_value": 0,
+        "precompute_coarsest": true
+      }
+    },
+    "match": {
+      "description": "Search settings.",
+      "$ref": "#/$defs/MatchConfig",
+      "default": {
+        "metric": "zncc",
+        "rotation": "disabled",
+        "parallel": false,
+        "max_image_levels": 6,
+        "beam_width": 8,
+        "per_angle_topk": 3,
+        "nms_radius": 6,
+        "roi_radius": 8,
+        "angle_half_range_steps": 1,
+        "min_var_i": 1e-8,
+        "min_score": null
+      }
+    },
+    "top_k": {
+      "description": "Largest number of matches to return, best first.",
+      "type": "integer",
+      "format": "uint",
+      "minimum": 1,
+      "default": 1,
+      "maximum": 256
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "CompileConfig": {
+      "description": "Configuration for compiling template assets with rotation support.",
+      "type": "object",
+      "properties": {
+        "max_levels": {
+          "description": "Upper bound on pyramid levels. Fewer are built when a coarser level\nwould leave the shorter template side under 8 px.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1,
+          "default": 6
+        },
+        "coarse_step_deg": {
+          "description": "Rotation step in degrees at the coarsest pyramid level. The step halves at\neach finer level, down to `min_step_deg`.",
+          "type": "number",
+          "format": "float",
+          "default": 10.0,
+          "maximum": 360.0,
+          "x-unit": "deg",
+          "minimum": 0.1
+        },
+        "min_step_deg": {
+          "description": "Minimum rotation step in degrees across levels.",
+          "type": "number",
+          "format": "float",
+          "default": 0.5,
+          "maximum": 360.0,
+          "x-unit": "deg",
+          "minimum": 0.1
+        },
+        "fill_value": {
+          "description": "Fill value used for out-of-bounds rotations.",
+          "type": "integer",
+          "format": "uint8",
+          "minimum": 0,
+          "maximum": 255,
+          "default": 0
+        },
+        "precompute_coarsest": {
+          "description": "Precompute all rotations for the coarsest level.",
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "MatchConfig": {
+      "description": "Configuration for the coarse-to-fine matcher pipeline.",
+      "type": "object",
+      "properties": {
+        "metric": {
+          "description": "Matching metric to use.",
+          "$ref": "#/$defs/Metric",
+          "default": "zncc"
+        },
+        "rotation": {
+          "description": "Whether rotation search is enabled.",
+          "$ref": "#/$defs/RotationMode",
+          "default": "disabled"
+        },
+        "parallel": {
+          "description": "Must be false: the WebAssembly build has no threads.",
+          "type": "boolean",
+          "default": false,
+          "const": false
+        },
+        "max_image_levels": {
+          "description": "Upper bound on pyramid levels to search. The search never goes deeper\nthan the compiled template, whose shorter side stays at least 8 px.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1,
+          "default": 6
+        },
+        "beam_width": {
+          "description": "Beam width kept per level after merge and NMS.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1,
+          "default": 8,
+          "maximum": 1024
+        },
+        "per_angle_topk": {
+          "description": "Top-M peaks kept per angle (a single angle when rotation is disabled).",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1,
+          "default": 3,
+          "maximum": 4096
+        },
+        "nms_radius": {
+          "description": "Spatial NMS radius in pixels for the current level.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "default": 6,
+          "x-unit": "px"
+        },
+        "roi_radius": {
+          "description": "Refinement ROI radius in pixels for the current level.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "default": 8,
+          "x-unit": "px"
+        },
+        "angle_half_range_steps": {
+          "description": "Angle neighborhood half-range in multiples of the grid step.\n\nIgnored when rotation is disabled.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "default": 1,
+          "maximum": 64
+        },
+        "min_var_i": {
+          "description": "Minimum variance for image patches.\n\nIgnored for SSD.",
+          "type": "number",
+          "format": "float",
+          "minimum": 0.0,
+          "default": 1e-8
+        },
+        "min_score": {
+          "description": "Minimum score, applied at every pyramid level; `null` in JSON\n(`NEG_INFINITY`) disables it.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "float",
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "Metric": {
+      "description": "Matching metric selector.",
+      "oneOf": [
+        {
+          "description": "Zero-mean normalized cross-correlation (higher is better, roughly [-1, 1]).",
+          "type": "string",
+          "const": "zncc"
+        },
+        {
+          "description": "Sum of squared differences (reported as negative SSE, higher is better).",
+          "type": "string",
+          "const": "ssd"
+        }
+      ]
+    },
+    "RotationMode": {
+      "description": "Controls whether rotation is searched.",
+      "oneOf": [
+        {
+          "description": "Skip rotation and use the unmasked fast path.",
+          "type": "string",
+          "const": "disabled"
+        },
+        {
+          "description": "Enable rotation search using masked kernels.",
+          "type": "string",
+          "const": "enabled"
+        }
+      ]
+    }
+  }
+}

@@ -29,7 +29,8 @@
         "max_levels": {
           "type": "integer",
           "minimum": 1,
-          "default": 6
+          "default": 6,
+          "description": "Upper bound on template pyramid levels; the shorter template side stays at least 8 px on the coarsest one."
         },
         "coarse_step_deg": {
           "type": "number",
@@ -78,7 +79,8 @@
         "max_image_levels": {
           "type": "integer",
           "minimum": 1,
-          "default": 6
+          "default": 6,
+          "description": "Upper bound on pyramid levels to search; never deeper than the compiled template."
         },
         "beam_width": {
           "type": "integer",

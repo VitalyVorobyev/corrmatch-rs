@@ -8,6 +8,7 @@ use crate::candidate::topk::{Peak, TopK};
 use crate::image::integral::IntegralImages;
 use crate::kernel::{Kernel, ScanParams, ScanRoi};
 use crate::template::{SsdTemplatePlan, TemplatePlan};
+use crate::util::math::centered_sumsq;
 use crate::util::{CorrMatchError, CorrMatchResult};
 use crate::ImageView;
 use wide::f32x8;
@@ -60,59 +61,29 @@ impl ZnccUnmaskedSimd {
         let tpl_height = tpl.height();
         let t_prime = tpl.zero_mean();
         let var_t = tpl.var_t();
-        let n = (tpl_width * tpl_height) as f32;
+        let n = (tpl_width * tpl_height) as f64;
 
-        let mut dot_vec = f32x8::ZERO;
-        let mut sum_i_vec = f32x8::ZERO;
-        let mut sum_i2_vec = f32x8::ZERO;
-
-        let mut dot_s = 0.0f32;
-        let mut sum_i_s = 0.0f32;
-        let mut sum_i2_s = 0.0f32;
-
-        let simd_end = tpl_width / LANES * LANES;
-
+        // Window statistics use exact integer sums; only the dot product is
+        // worth vectorising by hand.
+        let mut sum_i = 0u64;
+        let mut sum_i2 = 0u64;
         for ty in 0..tpl_height {
             let img_row = match image.row(y + ty) {
                 Some(row) => row,
                 None => return f32::NEG_INFINITY,
             };
-            let base = ty * tpl_width;
-
-            // SIMD portion: process 8 pixels at a time
-            let mut tx = 0;
-            while tx < simd_end {
-                let img_vals = load_u8x8_as_f32x8(&img_row[x + tx..]);
-                let tpl_vals = load_f32x8(&t_prime[base + tx..]);
-
-                dot_vec += tpl_vals * img_vals;
-                sum_i_vec += img_vals;
-                sum_i2_vec += img_vals * img_vals;
-
-                tx += LANES;
-            }
-
-            // Scalar remainder
-            while tx < tpl_width {
-                let value = img_row[x + tx] as f32;
-                let idx = base + tx;
-                dot_s += t_prime[idx] * value;
-                sum_i_s += value;
-                sum_i2_s += value * value;
-                tx += 1;
+            for &value in &img_row[x..x + tpl_width] {
+                sum_i += u64::from(value);
+                sum_i2 += u64::from(value) * u64::from(value);
             }
         }
 
-        // Horizontal reduction + scalar remainder
-        let dot = hsum(dot_vec) + dot_s;
-        let sum_i = hsum(sum_i_vec) + sum_i_s;
-        let sum_i2 = hsum(sum_i2_vec) + sum_i2_s;
-
-        let var_i = sum_i2 - (sum_i * sum_i) / n;
+        let var_i = centered_sumsq(sum_i, sum_i2, n);
         if var_i <= min_var_i {
             return f32::NEG_INFINITY;
         }
 
+        let dot = Self::dot_at_simd(image, t_prime, tpl_width, tpl_height, x, y);
         let denom = (var_t * var_i).sqrt();
         let score = dot / denom;
         if score.is_finite() {
@@ -258,14 +229,11 @@ impl ZnccUnmaskedSimd {
             return Ok(Vec::new());
         }
         let t_prime = tpl.zero_mean();
-        let n = (tpl_width * tpl_height) as f32;
 
         let mut topk_buf = TopK::new(params.topk);
         for y in roi.y0..=roi.y1 {
             for x in roi.x0..=roi.x1 {
-                let sum_i = integrals.sum_rect(x, y, tpl_width, tpl_height);
-                let sum_i2 = integrals.sumsq_rect(x, y, tpl_width, tpl_height);
-                let var_i = sum_i2 - (sum_i * sum_i) / n;
+                let var_i = integrals.centered_sumsq_rect(x, y, tpl_width, tpl_height);
                 if var_i <= params.min_var_i {
                     continue;
                 }

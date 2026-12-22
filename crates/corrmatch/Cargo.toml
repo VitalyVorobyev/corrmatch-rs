@@ -28,6 +28,8 @@ rayon = { workspace = true, optional = true }
 wide = { workspace = true, optional = true }
 image = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+schemars = { workspace = true, optional = true }
 
 [dev-dependencies]
 rand.workspace = true
@@ -41,6 +43,10 @@ rayon = ["dep:rayon"]
 simd = ["dep:wide"]
 image-io = ["dep:image"]
 tracing = ["dep:tracing"]
+serde = ["dep:serde"]
+# Derives `schemars::JsonSchema` on the config and result types. Implies `serde`:
+# the schema describes the serde JSON shape.
+schemars = ["dep:schemars", "serde"]
 
 [[bench]]
 name = "corrmatch"

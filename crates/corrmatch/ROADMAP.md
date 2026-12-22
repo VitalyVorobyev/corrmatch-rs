@@ -97,3 +97,15 @@ Acceptance: SSD produces valid matches and passes synthetic tests.
   from mask checks in hot loops.
 - Multi-angle batch refinement (Phase 4.3) caches image rows and reuses them across
   all angle evaluations at each position, eliminating redundant memory fetches.
+
+## Known limitations
+
+- Rotation keeps the template's own `w x h` canvas, so elongated templates lose
+  their ends at large angles.
+- The coarse-to-fine angle search can stop one step of the finest grid short
+  (2.5 degrees off on an exact 48x33 copy at 90 degrees).
+- The parabolic sub-pixel fit can be biased by up to about 0.3 px.
+- Fine noise-like texture does not survive the 2x2 box downsampling and can be
+  missed even at a sensible pyramid depth.
+- Templates under about 48 px are unreliable with rotation at the 8 px coarse
+  floor (32x32: 10 of 18 found; 18 of 18 with a 12 px floor).
