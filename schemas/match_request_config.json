@@ -48,7 +48,7 @@
       "type": "object",
       "properties": {
         "max_levels": {
-          "description": "Maximum pyramid levels to build.",
+          "description": "Upper bound on pyramid levels. Fewer are built when a coarser level\nwould leave the shorter template side under 8 px.",
           "type": "integer",
           "format": "uint",
           "minimum": 1,
@@ -109,7 +109,7 @@
           "const": false
         },
         "max_image_levels": {
-          "description": "Maximum pyramid levels to build for the image.",
+          "description": "Upper bound on pyramid levels to search. The search never goes deeper\nthan the compiled template, whose shorter side stays at least 8 px.",
           "type": "integer",
           "format": "uint",
           "minimum": 1,

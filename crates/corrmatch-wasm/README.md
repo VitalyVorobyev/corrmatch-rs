@@ -15,8 +15,6 @@ await init();
 
 const config = JSON.parse(default_config_json());
 config.match.rotation = "enabled";
-config.compile.max_levels = 3;
-config.match.max_image_levels = 3;
 
 // image and template: Uint8Array, row-major, one byte per pixel
 const result = JSON.parse(
@@ -80,20 +78,14 @@ a pixel. Angles can be off by one step of the finest angle grid.
 The JSON Schema ships as `@vitavision/corrmatch/schemas/match_request_config.json`.
 Missing fields take their defaults; unknown fields are rejected.
 
-**Set the pyramid depth for small templates.** `compile.max_levels` and
-`match.max_image_levels` default to the library's 6, which shrinks a template by
-32x at the coarsest level. For templates under about 250 px that level is too
-small to be distinctive and the search can return a wrong place. Keep the
-shorter template side at 8 px or more on the coarsest level:
+**Pyramid depth** is chosen for you. `compile.max_levels` and
+`match.max_image_levels` (default 6) are upper bounds: fewer levels are used so
+that the shorter template side stays at least 8 px on the coarsest one. A 64x64
+template gets 4 levels, a 40x30 one 2, and sides of 256 px or more all 6.
 
-```js
-const levels = Math.max(1, Math.min(6, Math.floor(Math.log2(Math.min(tw, th) / 8)) + 1));
-config.compile.max_levels = levels;
-config.match.max_image_levels = levels;
-```
-
-The content of the template matters too: fine noise-like texture does not
-survive downsampling and needs fewer levels.
+Very small templates remain less reliable, mainly with rotation: below about
+48 px expect some misses, and prefer a larger region. Fine noise-like texture
+does not survive downsampling and may need a smaller `max_levels`.
 
 Limits of this build:
 

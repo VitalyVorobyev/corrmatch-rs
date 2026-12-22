@@ -57,9 +57,10 @@ fn rotate_constant_image_with_matching_fill() {
 
 #[test]
 fn compiled_template_caches_rotations() {
-    let width = 8;
-    let height = 6;
-    let data: Vec<u8> = (0u8..(width * height) as u8).collect();
+    // Large enough for a second level: the shorter side stays at least 8 px.
+    let width = 18;
+    let height = 16;
+    let data: Vec<u8> = (0..width * height).map(|i| (i * 89 % 251) as u8).collect();
     let template = Template::new(data.clone(), width, height).unwrap();
 
     let mut cfg = CompileConfig::default();

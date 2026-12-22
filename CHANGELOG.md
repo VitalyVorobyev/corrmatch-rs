@@ -16,6 +16,19 @@ No entries yet. New changes are recorded here until the next version tag is cut.
 - ZNCC scores of large or low-contrast windows could fall far outside `[-1, 1]`
   (0.2 to 2.4 on exact copies) through the same cancellation in the scalar,
   masked, SIMD and rayon kernels. Window sums are now exact integers.
+- Small templates returned wrong places with the default depth: a 64x64
+  template shrank to 2x2 (4x4 with rotation).
+
+### Changed
+
+- `max_levels` and `max_image_levels` are now upper bounds: the pyramid stops
+  where the shorter template side would drop under 8 px. For templates with a
+  shorter side under 256 px this changes **results and run time**. Fewer levels
+  mean a larger coarsest scan, so rotation search is slower (in WebAssembly on
+  1024x1024: 64x64 from 28 to 53 ms, 40x30-class templates from about 20 to
+  170 ms, 16x16 from 30 to 430 ms) and the finest
+  angle step is coarser (1.25 degrees for 64 px, 5 degrees for 16 to 31 px, with
+  the default 10 degree coarse step).
 
 ### Added
 

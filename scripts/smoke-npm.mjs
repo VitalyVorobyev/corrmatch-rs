@@ -66,14 +66,11 @@ const match = (image, config) =>
 const translated = scene(101.5, 97, 0);
 check("translation", match(translated, defaults), 101.5, 97, 0);
 
-// Rotation needs a shallower pyramid than the default for a template this small.
-const rotated = { compile: { max_levels: 3 }, match: { max_image_levels: 3, rotation: "enabled" } };
+const rotated = { match: { rotation: "enabled" } };
 check("rotation", match(scene(130.5, 90, 33), rotated), 130.5, 90, 33);
 
-// Template cut from a region of the image itself. A 30 px high region allows
-// only a shallow pyramid.
-const shallow = JSON.stringify({ compile: { max_levels: 2 }, match: { max_image_levels: 2 } });
-const region = wasm.match_region_json(translated, WIDTH, HEIGHT, 90, 85, 40, 30, shallow);
+// Template cut from a region of the image itself.
+const region = wasm.match_region_json(translated, WIDTH, HEIGHT, 90, 85, 40, 30, "{}");
 check("region", region, 90 + 39 / 2, 85 + 29 / 2, 0);
 
 // Errors are catchable JavaScript Errors, and the module stays usable.

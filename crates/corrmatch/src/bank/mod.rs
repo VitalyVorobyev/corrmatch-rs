@@ -22,7 +22,18 @@ use crate::util::{CorrMatchError, CorrMatchResult};
 use rayon::prelude::*;
 use std::sync::{Arc, OnceLock};
 
-fn trim_degenerate_levels(levels: &mut Vec<OwnedImage>, min_dim: usize) -> CorrMatchResult<()> {
+/// Shortest template side, in pixels, allowed below level 0 of the pyramid.
+///
+/// A smaller template is not distinctive enough to seed a coarse-to-fine
+/// search: the best coarse scores are chance resemblances and the true position
+/// drops out of the beam. Compilation therefore builds fewer levels than
+/// `max_levels` for small templates, and the search, which never goes deeper
+/// than the compiled template, follows. Level 0 is always kept.
+const MIN_COARSE_SIDE_PX: usize = 8;
+
+/// Drops the coarse levels that are too small or too flat to search.
+/// `min_dim` is the smallest side the caller can use at all, level 0 included.
+fn trim_unusable_levels(levels: &mut Vec<OwnedImage>, min_dim: usize) -> CorrMatchResult<()> {
     let mut last_err: Option<CorrMatchError> = None;
     loop {
         let level = match levels.last() {
@@ -34,7 +45,13 @@ fn trim_degenerate_levels(levels: &mut Vec<OwnedImage>, min_dim: usize) -> CorrM
             }
         };
 
-        if level.width() < min_dim || level.height() < min_dim {
+        let short_side = level.width().min(level.height());
+        if levels.len() > 1 && short_side < MIN_COARSE_SIDE_PX {
+            levels.pop();
+            continue;
+        }
+
+        if short_side < min_dim {
             levels.pop();
             last_err = Some(CorrMatchError::DegenerateTemplate {
                 reason: "template too small for rotation",
@@ -117,7 +134,8 @@ fn rotate_downsample_to_level(
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "serde", serde(default, deny_unknown_fields))]
 pub struct CompileConfig {
-    /// Maximum pyramid levels to build.
+    /// Upper bound on pyramid levels. Fewer are built when a coarser level
+    /// would leave the shorter template side under 8 px.
     #[cfg_attr(feature = "schemars", schemars(range(min = 1)))]
     pub max_levels: usize,
     /// Rotation step in degrees at the coarsest pyramid level. The step halves at
@@ -179,7 +197,8 @@ impl CompileConfig {
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "serde", serde(default, deny_unknown_fields))]
 pub struct CompileConfigNoRot {
-    /// Maximum pyramid levels to build.
+    /// Upper bound on pyramid levels. Fewer are built when a coarser level
+    /// would leave the shorter template side under 8 px.
     #[cfg_attr(feature = "schemars", schemars(range(min = 1)))]
     pub max_levels: usize,
 }
@@ -244,7 +263,7 @@ impl CompiledTemplateRot {
 
         let pyramid = ImagePyramid::build_u8(tpl.view(), cfg.max_levels)?;
         let mut levels = pyramid.into_levels();
-        trim_degenerate_levels(&mut levels, 3)?;
+        trim_unusable_levels(&mut levels, 3)?;
 
         let mut unmasked_zncc = Vec::with_capacity(levels.len());
         let mut unmasked_ssd = Vec::with_capacity(levels.len());
@@ -488,7 +507,7 @@ impl CompiledTemplateNoRot {
 
         let pyramid = ImagePyramid::build_u8(tpl.view(), cfg.max_levels)?;
         let mut levels = pyramid.into_levels();
-        trim_degenerate_levels(&mut levels, 1)?;
+        trim_unusable_levels(&mut levels, 1)?;
 
         let mut unmasked_zncc = Vec::with_capacity(levels.len());
         let mut unmasked_ssd = Vec::with_capacity(levels.len());

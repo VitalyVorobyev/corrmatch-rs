@@ -174,42 +174,26 @@ fn check_buffer(name: &str, data: &[u8], width: usize, height: usize) -> Result<
 
 /// Rejects rotation searches whose exhaustively scanned bank would not fit in
 /// the WASM heap (small `max_levels` or `max_image_levels` with a large template).
-fn check_bank_size(
-    config: &MatchRequestConfig,
-    width: usize,
-    height: usize,
-    template_width: usize,
-    template_height: usize,
-) -> Result<(), String> {
-    // Pyramid depth, as the library builds it: halve while the level stays
-    // at least `min_dim` wide and high.
-    let depth = |w: usize, h: usize, max_levels: usize, min_dim: usize| {
-        let mut levels = 1usize;
-        while levels < max_levels && (w >> levels) >= min_dim && (h >> levels) >= min_dim {
-            levels += 1;
-        }
-        levels
+fn check_bank_size(template: &Template, config: &MatchRequestConfig) -> Result<(), String> {
+    // Without precomputation compiling is cheap, and tells the pyramid depth
+    // and angle grids the library will really use.
+    let mut compile = config.compile.clone();
+    compile.precompute_coarsest = false;
+    let planned =
+        CompiledTemplate::compile_rotated(template, compile).map_err(|e| e.to_string())?;
+
+    let level = config.matching.max_image_levels.min(planned.num_levels()) - 1;
+    let (Some(grid), Some((width, height))) =
+        (planned.angle_grid(level), planned.level_size(level))
+    else {
+        return Ok(());
     };
-    let template_levels = depth(
-        template_width,
-        template_height,
-        config.compile.max_levels,
-        3,
-    );
-    let searched = depth(width, height, config.matching.max_image_levels, 1).min(template_levels);
-    let shift = u32::try_from(template_levels - searched).unwrap_or(u32::MAX);
-    let factor = 1u64.checked_shl(shift).unwrap_or(u64::MAX) as f32;
-    let step = (config.compile.coarse_step_deg / factor).max(config.compile.min_step_deg);
-    let angles = (360.0 / step).ceil() as u64;
-    let level = searched - 1;
-    let pixels = (template_width >> level) as u64 * (template_height >> level) as u64;
-    if angles.saturating_mul(pixels) > MAX_COARSE_BANK_PIXELS {
+    let angles = grid.len() as u64;
+    if angles.saturating_mul(width as u64 * height as u64) > MAX_COARSE_BANK_PIXELS {
         return Err(format!(
-            "rotation search too large: {angles} rotations of a {}x{} template level; \
-             raise compile.max_levels / match.max_image_levels, increase \
-             compile.coarse_step_deg or use a smaller template",
-            template_width >> level,
-            template_height >> level
+            "rotation search too large: {angles} rotations of a {width}x{height} template \
+             level; raise compile.max_levels / match.max_image_levels, increase \
+             compile.coarse_step_deg or use a smaller template"
         ));
     }
     Ok(())
@@ -238,7 +222,7 @@ fn run(
         }
         // `RotationMode` is non-exhaustive; every other mode searches angles.
         _ => {
-            check_bank_size(config, width, height, template_width, template_height)?;
+            check_bank_size(&template, config)?;
             CompiledTemplate::compile_rotated(&template, config.compile.clone())
         }
     }

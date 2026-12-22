@@ -138,8 +138,8 @@ fn pipeline_finds_translation_match() {
 
 #[test]
 fn angle_step_schedule_matches_expected() {
-    let tpl_width = 16;
-    let tpl_height = 16;
+    let tpl_width = 32;
+    let tpl_height = 32;
     let tpl_data = make_template(tpl_width, tpl_height);
     let template = Template::new(tpl_data, tpl_width, tpl_height).unwrap();
 

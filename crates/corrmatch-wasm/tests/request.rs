@@ -49,11 +49,7 @@ fn scene(tw: usize, th: usize, center: (f64, f64), angle_deg: f64) -> Scene {
 }
 
 fn config(rotation: &str) -> String {
-    json!({
-        "compile": { "max_levels": 3 },
-        "match": { "max_image_levels": 3, "rotation": rotation },
-    })
-    .to_string()
+    json!({ "match": { "rotation": rotation } }).to_string()
 }
 
 fn run(scene: &Scene, tw: usize, th: usize, config: &str) -> Result<MatchResponse, String> {
@@ -124,6 +120,16 @@ fn region_matches_the_same_template_passed_as_a_buffer() {
     assert!((response.matches[0].x - x as f32).abs() < 0.25);
     assert!((response.matches[0].y - y as f32).abs() < 0.25);
     assert_eq!((response.template_width, response.template_height), (w, h));
+}
+
+#[test]
+fn a_small_region_matches_with_the_default_config() {
+    let image = scene(48, 33, (101.5, 97.0), 0.0).image;
+    let out = match_region(&image, WIDTH, HEIGHT, [90.0, 85.0, 40.0, 30.0], "{}").unwrap();
+    let found = serde_json::from_str::<MatchResponse>(&out).unwrap().matches[0];
+    assert!((found.x - 90.0).abs() < 0.35, "{found:?}");
+    assert!((found.y - 85.0).abs() < 0.35, "{found:?}");
+    assert!(found.score > 0.99, "{found:?}");
 }
 
 #[test]

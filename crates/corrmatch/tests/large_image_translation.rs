@@ -54,15 +54,10 @@ fn exact_crop_is_found_in_large_images() {
                 .copied()
                 .collect();
             let template = Template::new(crop, side, side).unwrap();
-            let mut compile = CompileConfigNoRot::default();
-            compile.max_levels = 4;
-            let compiled = CompiledTemplate::compile_unrotated(&template, compile).unwrap();
-            let mut cfg = MatchConfig::default();
-            cfg.max_image_levels = 4;
-            let found = Matcher::new(compiled)
-                .with_config(cfg)
-                .match_image(view)
-                .unwrap();
+            let compiled =
+                CompiledTemplate::compile_unrotated(&template, CompileConfigNoRot::default())
+                    .unwrap();
+            let found = Matcher::new(compiled).match_image(view).unwrap();
 
             assert!(
                 (found.x - x0 as f32).abs() < 0.5 && (found.y - y0 as f32).abs() < 0.5,
@@ -72,6 +67,50 @@ fn exact_crop_is_found_in_large_images() {
             );
             assert!(found.score > 0.99, "amplitude {amplitude}: {}", found.score);
         }
+    }
+}
+
+/// With the default depth of 6 a 64x64 template used to shrink to 4x4 when
+/// rotated, and the search returned a wrong place.
+#[test]
+fn rotated_template_is_found_with_default_depth() {
+    let (size, side) = (384usize, 64usize);
+    let image = smooth_texture(size, size, 160.0);
+    let view = ImageView::from_slice(&image, size, size).unwrap();
+    let (cx, cy) = (230.5f32, 151.5f32);
+    let half = (side as f32 - 1.0) / 2.0;
+
+    for angle in [22.5f32, 90.0] {
+        // The template is what the image shows when turned back by `angle`.
+        let (sin, cos) = angle.to_radians().sin_cos();
+        let crop: Vec<u8> = (0..side * side)
+            .map(|i| {
+                let (u, v) = ((i % side) as f32 - half, (i / side) as f32 - half);
+                let (x, y) = (cx + cos * u - sin * v, cy + sin * u + cos * v);
+                let (x0, y0) = (x.floor() as usize, y.floor() as usize);
+                let (fx, fy) = (x - x0 as f32, y - y0 as f32);
+                let at = |dx: usize, dy: usize| f32::from(image[(y0 + dy) * size + x0 + dx]);
+                let top = at(0, 0) * (1.0 - fx) + at(1, 0) * fx;
+                let bottom = at(0, 1) * (1.0 - fx) + at(1, 1) * fx;
+                (top * (1.0 - fy) + bottom * fy).round() as u8
+            })
+            .collect();
+        let template = Template::new(crop, side, side).unwrap();
+        let compiled =
+            CompiledTemplate::compile_rotated(&template, CompileConfig::default()).unwrap();
+        let mut cfg = MatchConfig::default();
+        cfg.rotation = RotationMode::Enabled;
+        let found = Matcher::new(compiled)
+            .with_config(cfg)
+            .match_image(view)
+            .unwrap();
+
+        assert!(
+            (found.x + half - cx).abs() < 1.0
+                && (found.y + half - cy).abs() < 1.0
+                && (found.angle_deg - angle).abs() < 2.6,
+            "{angle} deg: {found:?}"
+        );
     }
 }
 

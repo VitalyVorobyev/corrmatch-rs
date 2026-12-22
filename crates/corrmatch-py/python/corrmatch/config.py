@@ -29,7 +29,9 @@ class CompileConfig:
     Python-style keyword-only construction with typed fields.
 
     Args:
-        max_levels: Maximum pyramid levels to build. Must be >= 1.
+        max_levels: Upper bound on pyramid levels. Must be >= 1. Fewer are
+            built when a coarser level would leave the shorter template side
+            under 8 px.
             Defaults to 6. Fewer levels speed up compilation and matching
             at the cost of coarser candidates at the coarsest level.
         coarse_step_deg: Coarse rotation step in degrees at the finest

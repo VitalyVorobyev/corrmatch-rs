@@ -66,7 +66,8 @@ pub struct MatchConfig {
     /// Without the `rayon` feature, `true` is rejected with
     /// [`CorrMatchError::ParallelUnavailable`].
     pub parallel: bool,
-    /// Maximum pyramid levels to build for the image.
+    /// Upper bound on pyramid levels to search. The search never goes deeper
+    /// than the compiled template, whose shorter side stays at least 8 px.
     #[cfg_attr(feature = "schemars", schemars(range(min = 1)))]
     pub max_image_levels: usize,
     /// Beam width kept per level after merge and NMS.
