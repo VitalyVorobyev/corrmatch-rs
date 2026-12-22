@@ -113,12 +113,19 @@ fn rotate_downsample_to_level(
 /// Configuration for compiling template assets with rotation support.
 #[non_exhaustive]
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "serde", serde(default, deny_unknown_fields))]
 pub struct CompileConfig {
     /// Maximum pyramid levels to build.
+    #[cfg_attr(feature = "schemars", schemars(range(min = 1)))]
     pub max_levels: usize,
-    /// Coarse rotation step in degrees at level 0.
+    /// Rotation step in degrees at the coarsest pyramid level. The step halves at
+    /// each finer level, down to `min_step_deg`.
+    #[cfg_attr(feature = "schemars", schemars(extend("exclusiveMinimum" = 0.0, "x-unit" = "deg")))]
     pub coarse_step_deg: f32,
     /// Minimum rotation step in degrees across levels.
+    #[cfg_attr(feature = "schemars", schemars(extend("exclusiveMinimum" = 0.0, "x-unit" = "deg")))]
     pub min_step_deg: f32,
     /// Fill value used for out-of-bounds rotations.
     pub fill_value: u8,
@@ -168,8 +175,12 @@ impl CompileConfig {
 /// Configuration for compiling template assets without rotation support.
 #[non_exhaustive]
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "serde", serde(default, deny_unknown_fields))]
 pub struct CompileConfigNoRot {
     /// Maximum pyramid levels to build.
+    #[cfg_attr(feature = "schemars", schemars(range(min = 1)))]
     pub max_levels: usize,
 }
 

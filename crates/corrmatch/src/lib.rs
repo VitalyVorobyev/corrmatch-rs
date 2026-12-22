@@ -40,6 +40,8 @@
 //! - `rayon`: parallel search execution.
 //! - `simd`: SIMD-accelerated kernels (currently: unmasked translation-only path).
 //! - `image-io`: file I/O helpers via the `image` crate.
+//! - `serde`: `Serialize`/`Deserialize` for the config and result types.
+//! - `schemars`: `JsonSchema` for the same types (implies `serde`).
 //!
 //! # Low-level API
 //! Advanced building blocks are available under `corrmatch::lowlevel`.

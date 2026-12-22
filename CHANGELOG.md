@@ -6,6 +6,25 @@ No entries yet. New changes are recorded here until the next version tag is cut.
 
 ---
 
+## 0.2.6 - 2026-12-22
+
+### Fixed
+
+- Translation-only ZNCC (the default) could not find an exact crop in images of
+  about a megapixel or more: the `f32` summed-area tables lost the window
+  variance.
+- ZNCC scores of large or low-contrast windows could fall far outside `[-1, 1]`
+  (0.2 to 2.4 on exact copies) through the same cancellation in the scalar,
+  masked, SIMD and rayon kernels. Window sums are now exact integers.
+
+### Added
+
+- `@vitavision/corrmatch`, a WebAssembly package for npm (`corrmatch-wasm`
+  crate): `default_config_json`, `match_template_json`, `match_region_json`,
+  with a JSON Schema of the request.
+- Optional `serde` and `schemars` features on `corrmatch`. A `min_score` of
+  `NEG_INFINITY` is written as JSON `null`; unknown config fields are rejected.
+
 ## 0.2.1 - 2026-08-10
 
 Chore release: update dependencies
