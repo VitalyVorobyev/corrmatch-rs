@@ -67,7 +67,10 @@ maturin publish --release -m crates/corrmatch-py/Cargo.toml
 ```
 
 Notes:
-- For real releases, prefer CI that builds wheels for Linux/Windows/macOS and uploads them to PyPI.
+- A `v*` tag runs `release-pypi.yml`, which builds the Linux, Windows and macOS wheels and uploads them to
+  PyPI. The macOS wheel is cross-built on Linux, so no job waits for a GitHub macOS machine. Run the checks
+  above on a Mac before tagging.
+- To publish an existing tag again: `gh workflow run release-pypi.yml -f tag=vX.Y.Z`.
 - Ensure the Python package version matches the Rust crate version.
 
 ## 4) npm (WASM)
