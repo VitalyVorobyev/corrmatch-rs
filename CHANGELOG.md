@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 - unreleased
+## 0.3.0 - 2026-12-22
 
 Finds more, reports more, and has a smaller API. The configuration changed
 incompatibly; see [Moving from 0.2](#moving-from-02).
