@@ -19,6 +19,11 @@ tokens are stored.
 6. When the three release workflows have finished, create the GitHub release from
    the changelog entry.
 
+No release job uses a GitHub macOS machine, because they can be unavailable for
+hours. The macOS wheel is cross-built on Linux, so run the Python tests on a Mac
+before tagging. To publish an existing tag to PyPI again:
+`gh workflow run release-pypi.yml -f tag=vX.Y.Z`.
+
 A tag with a suffix, such as `v1.2.3-rc.1`, goes to npm under `next`, not `latest`.
 
 Trusted publishing works only for packages that already exist. The first version
