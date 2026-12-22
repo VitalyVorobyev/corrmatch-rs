@@ -11,8 +11,8 @@ side falls below 12 pixels, or when less than 2 % of the contrast is left.
 
 Averaging 2×2 pixels leaves aliasing: fine detail turns into a pattern that
 depends on where the object sits on the pixel grid. The filter `[1 3 3 1]/8`
-passes a quarter of the energy at the new resolution limit, and like the average it
-keeps the image centred. Below, the same patch of fine texture is cut out before
+passes only a quarter as much energy at the new resolution limit. Like the average,
+it does not shift the image. Below, the same patch of fine texture is cut out before
 and after halving twice:
 
 ![Template, image and their difference for both filters](../book/images/pyramid.png)
