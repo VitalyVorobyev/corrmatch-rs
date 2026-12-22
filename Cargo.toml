@@ -37,3 +37,8 @@ ndarray = "0.17"
 pyo3-build-config = "0.29"
 
 corrmatch = { version = "0.2", path = "crates/corrmatch", features = ["image-io", "tracing", "rayon", "simd"] }
+
+# The matcher is pure number crunching: unoptimised tests take minutes. Debug
+# assertions and overflow checks stay on.
+[profile.dev]
+opt-level = 2

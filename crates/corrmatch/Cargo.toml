@@ -51,3 +51,7 @@ schemars = ["dep:schemars", "serde"]
 [[bench]]
 name = "corrmatch"
 harness = false
+
+[[bench]]
+name = "pipeline"
+harness = false
