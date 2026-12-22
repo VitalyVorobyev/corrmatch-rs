@@ -2,8 +2,8 @@
 
 /// Evenly spaced samples, addressed by index.
 ///
-/// Neighbours are found by index arithmetic. Comparing rounded values instead
-/// used to drop neighbours for steps such as 0.3 degrees.
+/// Neighbours are found by index arithmetic, because comparing rounded values
+/// can miss them for steps such as 0.3 degrees.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Grid {
     start: f64,

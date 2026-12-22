@@ -168,6 +168,22 @@ pub fn transform_about(
     angle_deg: f32,
     scale: f32,
 ) -> Vec<f32> {
+    let centre = (cx, cy);
+    transform(
+        scene, img_width, img_height, centre, centre, angle_deg, scale,
+    )
+}
+
+/// Like [`transform_about`], and moves the point `from` of the scene to `to`.
+pub fn transform(
+    scene: &[f32],
+    img_width: usize,
+    img_height: usize,
+    from: (f32, f32),
+    to: (f32, f32),
+    angle_deg: f32,
+    scale: f32,
+) -> Vec<f32> {
     let (sin, cos) = angle_deg.to_radians().sin_cos();
     let sample = |x: f32, y: f32| {
         let x = x.clamp(0.0, img_width as f32 - 1.001);
@@ -184,9 +200,9 @@ pub fn transform_about(
             let mut sum = 0.0;
             for sy in [-1.0f32, 0.0, 1.0] {
                 for sx in [-1.0f32, 0.0, 1.0] {
-                    let dx = (x as f32 + sx / 3.0 - cx) / scale;
-                    let dy = (y as f32 + sy / 3.0 - cy) / scale;
-                    sum += sample(cx + cos * dx + sin * dy, cy - sin * dx + cos * dy);
+                    let dx = (x as f32 + sx / 3.0 - to.0) / scale;
+                    let dy = (y as f32 + sy / 3.0 - to.1) / scale;
+                    sum += sample(from.0 + cos * dx + sin * dy, from.1 - sin * dx + cos * dy);
                 }
             }
             out.push(sum / 9.0);

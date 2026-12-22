@@ -89,7 +89,7 @@ fn ssd_body<S: Copy>(
 macro_rules! impl_sample {
     (
         $module:ident, $pixel:ty, sum: $sum:ty, wide: $wide:ty,
-        exact: $exact:expr, quantization_std: $qstd:expr, rel_floor: $floor:expr,
+        quantization_std: $qstd:expr, rel_floor: $floor:expr,
         is_finite: $finite:expr, from_f32: $from:expr, correlate: $correlate:path,
         round: $round:expr
     ) => {
@@ -166,7 +166,6 @@ macro_rules! impl_sample {
         impl Sample for $pixel {
             type Sum = $sum;
             type Wide = $wide;
-            const EXACT: bool = $exact;
             const QUANTIZATION_STD: f64 = $qstd;
 
             #[inline]
@@ -364,7 +363,7 @@ fn correlate_f32(
 
 impl_sample!(
     kernels_u8, u8, sum: u64, wide: u16,
-    exact: true, quantization_std: 0.5, rel_floor: 0.0,
+    quantization_std: 0.5, rel_floor: 0.0,
     is_finite: |_| true,
     from_f32: |v: f32| v.round() as u8,
     correlate: correlate_u8,
@@ -372,7 +371,7 @@ impl_sample!(
 );
 impl_sample!(
     kernels_u16, u16, sum: u64, wide: u32,
-    exact: true, quantization_std: 0.5, rel_floor: 0.0,
+    quantization_std: 0.5, rel_floor: 0.0,
     is_finite: |_| true,
     from_f32: |v: f32| v.round() as u16,
     correlate: correlate_u16,
@@ -380,7 +379,7 @@ impl_sample!(
 );
 impl_sample!(
     kernels_f32, f32, sum: f64, wide: f32,
-    exact: false, quantization_std: 0.0, rel_floor: 1e-12,
+    quantization_std: 0.0, rel_floor: 1e-12,
     is_finite: f32::is_finite,
     from_f32: |v: f32| v,
     correlate: correlate_f32,

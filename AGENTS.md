@@ -41,7 +41,8 @@ changing them, run `cargo xtask emit-schemas` and update
    halving, each with an angle and a scale grid. Poses are rendered on first use.
 2. `Matcher::new(compiled, MatchConfig)` validates. `best_match` / `top_matches`:
    exhaustive scan at the coarsest level, local maxima, one candidate per object,
-   refinement level by level, then sub-pixel and sub-step localization.
+   refinement level by level, then sub-pixel and sub-step localization of every
+   candidate that can still be among the best.
 
 ### Modules in `crates/corrmatch/src/`
 - `config.rs`, `bank/` (compiled templates, pose grids), `search/` (matcher)
@@ -60,9 +61,10 @@ None is on by default: `rayon`, `simd` (run-time CPU dispatch through
 - Rust 2021, stable toolchain. No `unsafe`: the crate forbids it.
 - Every public item has rustdoc. Errors are `CorrMatchError`.
 - No allocation in hot loops unless justified.
-- Results are bit-identical for any thread count and instruction set. Sum integers
-  exactly, and add `f32` pixels in scan order.
+- On one machine, results are bit-identical for any thread count and with or without
+  `simd`. Sum integers exactly, and add `f32` pixels in scan order.
 - The library works without any feature.
 - Compare kernels with a naive reference, use random synthetic images for
   invariants, and add a regression test for every bug.
-- `CHANGELOG.md` lists every visible change; `ROADMAP.md` holds open work only.
+- `CHANGELOG.md` lists every visible change and is the only place for history.
+  `ROADMAP.md` holds open work only. Docs and comments describe the present state.

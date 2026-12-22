@@ -14,7 +14,7 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/VitalyVorobyev/corrmatch-rs"
 homepage = "https://vitalyvorobyev.github.io/corrmatch-rs/"
 rust-version = "1.91"
-version = "0.3.0"
+version = "0.3.1"
 
 [workspace.dependencies]
 thiserror = "2"

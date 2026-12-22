@@ -5,6 +5,7 @@ mod grid;
 
 use crate::bank::grid::Grid;
 use crate::config::{AngleRange, CompileConfig, RotationSearch, ScaleSearch};
+use crate::kernel::Metric;
 use crate::pixel::Pixel;
 use crate::search::Match;
 use crate::template::plan::TemplatePlan;
@@ -45,6 +46,24 @@ struct Level<P> {
     cache: Vec<OnceLock<Option<Arc<TemplatePlan<P>>>>>,
 }
 
+impl<P> Level<P> {
+    /// Whether to search the angle with this index. Angles up to half a step
+    /// outside `limit` are included so that the limit is fully covered.
+    fn searches(&self, index: usize, limit: Option<AngleRange>) -> bool {
+        let tolerance = 0.5 * self.angles.step() as f32 + 1e-3;
+        let angle = self.angles.value_at(index) as f32;
+        limit.is_none_or(|limit| limit.contains(angle, tolerance))
+    }
+
+    /// All combinations of the given scale and angle indices.
+    fn combine(scales: Vec<usize>, angles: &[usize]) -> Vec<PoseIndex> {
+        scales
+            .into_iter()
+            .flat_map(|scale| angles.iter().map(move |&angle| PoseIndex { scale, angle }))
+            .collect()
+    }
+}
+
 /// One searched pose parameter with its step sizes at full resolution.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PoseAxis {
@@ -55,8 +74,15 @@ pub(crate) struct PoseAxis {
 
 #[derive(Clone, Copy, Debug)]
 enum AxisKind {
-    Angle(AngleRange),
-    Scale { min: f64, max: f64 },
+    /// The compiled range, and the part of it that this search is limited to.
+    Angle {
+        range: AngleRange,
+        limit: AngleRange,
+    },
+    Scale {
+        min: f64,
+        max: f64,
+    },
 }
 
 impl PoseAxis {
@@ -64,11 +90,10 @@ impl PoseAxis {
     /// searched range.
     pub(crate) fn shifted(&self, pose: Pose, step: f64) -> Option<Pose> {
         match self.kind {
-            AxisKind::Angle(range) => {
+            AxisKind::Angle { range, limit } => {
                 let angle_deg = pose.angle_deg + step;
-                range
-                    .contains(angle_deg as f32, 1e-4)
-                    .then_some(Pose { angle_deg, ..pose })
+                let inside = |range: AngleRange| range.contains(angle_deg as f32, 1e-4);
+                (inside(range) && inside(limit)).then_some(Pose { angle_deg, ..pose })
             }
             AxisKind::Scale { min, max } => {
                 let scale = pose.scale + step;
@@ -77,6 +102,16 @@ impl PoseAxis {
                     .then_some(Pose { scale, ..pose })
             }
         }
+    }
+
+    /// Moves a pose to the nearest one inside the limit, or returns `None` if
+    /// that is outside the compiled range.
+    pub(crate) fn limited(&self, pose: Pose) -> Option<Pose> {
+        let angle_deg = match self.kind {
+            AxisKind::Angle { limit, .. } => limit.clamp(pose.angle_deg),
+            AxisKind::Scale { .. } => pose.angle_deg,
+        };
+        self.shifted(Pose { angle_deg, ..pose }, 0.0)
     }
 }
 
@@ -91,6 +126,9 @@ pub struct CompiledTemplate<P = u8> {
     scale: Option<ScaleSearch>,
     sampler: TemplateSampler,
     levels: Vec<Level<P>>,
+    /// Score (ZNCC, SSD) that a perfect object loses if its pose lies halfway
+    /// between the samples of the full-resolution grid.
+    grid_loss: (f64, f64),
 }
 
 impl<P: Pixel> CompiledTemplate<P> {
@@ -171,7 +209,20 @@ impl<P: Pixel> CompiledTemplate<P> {
                 cache,
             });
         }
+        let half_step = Pose {
+            angle_deg: 0.5 * levels[0].angles.step(),
+            scale: 1.0 + 0.5 * levels[0].scales.step(),
+        };
+        let grid_loss = if half_step == Pose::IDENTITY {
+            (0.0, 0.0)
+        } else {
+            // Without any overlap, nothing is known.
+            let unknown = (f64::INFINITY, f64::INFINITY);
+            let score = sampler.self_score(half_step);
+            score.map_or(unknown, |(zncc, ssd)| (1.0 - zncc, -ssd))
+        };
         let compiled = Self {
+            grid_loss,
             size: (width, height),
             rotation: cfg.rotation,
             scale: cfg.scale,
@@ -226,32 +277,28 @@ impl<P: Pixel> CompiledTemplate<P> {
         &self.levels[level].geometry
     }
 
-    /// All poses at a level, restricted to `angles` if given. Poses up to half a
-    /// step outside are included so that the range is fully covered.
-    pub(crate) fn poses(&self, level: usize, angles: Option<AngleRange>) -> Vec<PoseIndex> {
+    /// All poses at a level, restricted to angles within `limit` if given.
+    pub(crate) fn poses(&self, level: usize, limit: Option<AngleRange>) -> Vec<PoseIndex> {
         let level = &self.levels[level];
-        let tolerance = 0.5 * level.angles.step() as f32 + 1e-3;
         let angles: Vec<usize> = (0..level.angles.len())
-            .filter(|&i| {
-                let angle = level.angles.value_at(i) as f32;
-                angles.is_none_or(|range| range.contains(angle, tolerance))
-            })
+            .filter(|&i| level.searches(i, limit))
             .collect();
-        (0..level.scales.len())
-            .flat_map(|scale| angles.iter().map(move |&angle| PoseIndex { scale, angle }))
-            .collect()
+        Level::<P>::combine((0..level.scales.len()).collect(), &angles)
     }
 
-    /// Poses at `level` next to a pose of the level above.
-    pub(crate) fn finer_poses(&self, level: usize, pose: PoseIndex) -> Vec<PoseIndex> {
+    /// Poses at `level` next to a pose of the level above, restricted like
+    /// [`poses`](Self::poses).
+    pub(crate) fn finer_poses(
+        &self,
+        level: usize,
+        pose: PoseIndex,
+        limit: Option<AngleRange>,
+    ) -> Vec<PoseIndex> {
         let coarse = self.pose(level + 1, pose);
         let level = &self.levels[level];
-        let angles = level.angles.around(coarse.angle_deg);
-        let scales = level.scales.around(coarse.scale);
-        scales
-            .into_iter()
-            .flat_map(|scale| angles.iter().map(move |&angle| PoseIndex { scale, angle }))
-            .collect()
+        let mut angles = level.angles.around(coarse.angle_deg);
+        angles.retain(|&i| level.searches(i, limit));
+        Level::<P>::combine(level.scales.around(coarse.scale), &angles)
     }
 
     pub(crate) fn pose(&self, level: usize, index: PoseIndex) -> Pose {
@@ -268,7 +315,10 @@ impl<P: Pixel> CompiledTemplate<P> {
         let mut axes = Vec::new();
         if let Some(rotation) = &self.rotation {
             axes.push(PoseAxis {
-                kind: AxisKind::Angle(angles.unwrap_or(rotation.range)),
+                kind: AxisKind::Angle {
+                    range: rotation.range,
+                    limit: angles.unwrap_or(rotation.range),
+                },
                 grid_step: level.angles.step(),
                 min_step: rotation.min_step_deg.into(),
             });
@@ -286,6 +336,20 @@ impl<P: Pixel> CompiledTemplate<P> {
         // An axis with a single sample has nothing to refine.
         axes.retain(|axis| axis.grid_step > 0.0);
         axes
+    }
+
+    /// How much the score of a full-resolution candidate may still rise when
+    /// its pose is refined.
+    ///
+    /// Near a peak the loss grows with the square of the distance. Twice the
+    /// loss at half a step also covers candidates that are not at the nearest
+    /// sample.
+    pub(crate) fn refinement_margin(&self, metric: Metric) -> f32 {
+        let loss = match metric {
+            Metric::Zncc => self.grid_loss.0,
+            Metric::Ssd => self.grid_loss.1,
+        };
+        2.0 * loss as f32
     }
 
     /// Renders any pose; `None` if it leaves no pixels or no contrast.

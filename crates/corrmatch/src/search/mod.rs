@@ -8,7 +8,7 @@
 pub(crate) mod candidates;
 mod refine;
 
-use crate::bank::{CompiledTemplate, PoseIndex};
+use crate::bank::{CompiledTemplate, PoseAxis, PoseIndex};
 use crate::config::MatchConfig;
 use crate::image::pyramid::Pyramid;
 use crate::image::ImageView;
@@ -142,16 +142,7 @@ impl<P: Pixel> Matcher<P> {
             candidates = search.descend(level, &candidates);
             trace_event!("refined_candidates", count = candidates.len());
         }
-        candidates.truncate(k);
-        let mut found = par::map(self.cfg.parallel, candidates, |c| {
-            search.localize(c, offset)
-        });
-        if let Some(min_score) = self.cfg.min_score {
-            found.retain(|m| m.score >= min_score);
-        }
-        // Refinement can change the order; the sort is stable.
-        found.sort_by(|a, b| b.score.total_cmp(&a.score));
-        Ok(found)
+        Ok(search.localize_best(candidates, k, offset))
     }
 }
 
@@ -231,7 +222,9 @@ impl<P: Pixel> Search<'_, P> {
         Some(Task { pose, plan, area })
     }
 
-    /// Collects the best local maxima of one task in rows `y0..=y1`.
+    /// Collects the best local maxima of one task in rows `y0..=y1`: up to `k`
+    /// from every block of [`ROWS_PER_TASK`] rows if `blocks` is set, else up to
+    /// `k` in total.
     fn scan(
         &self,
         image: ImageView<'_, P>,
@@ -239,8 +232,15 @@ impl<P: Pixel> Search<'_, P> {
         task: &Task<P>,
         rows: (usize, usize),
         k: usize,
+        blocks: bool,
     ) -> Vec<Candidate> {
+        let mut found = Vec::new();
         let mut best = TopK::new(k);
+        let mut end = if blocks {
+            rows.0 + ROWS_PER_TASK
+        } else {
+            usize::MAX
+        };
         let origin = task.plan.origin();
         let scorer = Scorer {
             image,
@@ -249,6 +249,10 @@ impl<P: Pixel> Search<'_, P> {
             params: self.params(),
         };
         scorer.local_maxima(task.area, rows, |x, y, score| {
+            while y >= end {
+                found.append(&mut std::mem::replace(&mut best, TopK::new(k)).into_vec());
+                end += ROWS_PER_TASK;
+            }
             best.push(Candidate {
                 x: x as i32 - origin.0,
                 y: y as i32 - origin.1,
@@ -256,7 +260,8 @@ impl<P: Pixel> Search<'_, P> {
                 score,
             });
         });
-        best.into_vec()
+        found.append(&mut best.into_vec());
+        found
     }
 
     /// Exhaustive search at the coarsest level.
@@ -278,12 +283,16 @@ impl<P: Pixel> Search<'_, P> {
                 return Vec::new();
             };
             let sums = WindowSums::build(image, (0, 0), size, task.plan.is_rectangle());
+            // A block scores the rows next to it again, so use only one if
+            // nothing runs in parallel. The candidates are the same.
+            let rows = task.area.y1 - task.area.y0 + 1;
+            let per_task = if parallel { ROWS_PER_TASK } else { rows };
             let blocks = (task.area.y0..=task.area.y1)
-                .step_by(ROWS_PER_TASK)
-                .map(|y0| (y0, (y0 + ROWS_PER_TASK - 1).min(task.area.y1)))
+                .step_by(per_task)
+                .map(|y0| (y0, (y0 + per_task - 1).min(task.area.y1)))
                 .collect();
             par::map(parallel, blocks, |rows| {
-                self.scan(image, &sums, &task, rows, beam)
+                self.scan(image, &sums, &task, rows, beam, true)
             })
         } else {
             let sums = WindowSums::build(image, (0, 0), size, false);
@@ -291,7 +300,7 @@ impl<P: Pixel> Search<'_, P> {
                 self.task(level, pose, everywhere)
                     .map_or_else(Vec::new, |task| {
                         let rows = (task.area.y0, task.area.y1);
-                        self.scan(image, &sums, &task, rows, beam)
+                        self.scan(image, &sums, &task, rows, beam, false)
                     })
             })
         };
@@ -305,7 +314,9 @@ impl<P: Pixel> Search<'_, P> {
         let radius = self.cfg.roi_radius.min(1 << 20) as i32;
         let found = par::map(self.cfg.parallel, previous.to_vec(), |candidate| {
             let (x, y) = self.project(level, &candidate);
-            let poses = self.compiled.finer_poses(level, candidate.pose);
+            let poses = self
+                .compiled
+                .finer_poses(level, candidate.pose, self.cfg.angles);
             let tasks = poses
                 .into_iter()
                 .filter_map(|pose| self.task(level, pose, Anchors::around(x, y, radius)))
@@ -325,7 +336,7 @@ impl<P: Pixel> Search<'_, P> {
             .iter()
             .flat_map(|task| {
                 let rows = (task.area.y0, task.area.y1);
-                self.scan(image, &sums, task, rows, PEAKS_PER_POSE)
+                self.scan(image, &sums, task, rows, PEAKS_PER_POSE, false)
             })
             .collect()
     }
@@ -360,13 +371,59 @@ impl<P: Pixel> Search<'_, P> {
         )
     }
 
+    /// Localizes candidates, sorted best first, and returns the `k` best matches.
+    ///
+    /// Refining the pose raises scores by different amounts, so candidates past
+    /// the first `k` are localized too, as long as they may still catch up.
+    fn localize_best(
+        &self,
+        mut candidates: Vec<Candidate>,
+        k: usize,
+        offset: (usize, usize),
+    ) -> Vec<Match> {
+        let axes = self.compiled.pose_axes(self.cfg.angles);
+        let margin = self.compiled.refinement_margin(self.cfg.metric);
+        let mut found: Vec<Match> = Vec::new();
+        let mut count = k.min(candidates.len());
+        loop {
+            let batch = candidates.drain(..count).collect();
+            let localized = par::map(self.cfg.parallel, batch, |c| {
+                self.localize(c, &axes, offset)
+            });
+            found.extend(localized.into_iter().flatten());
+            // The sort is stable, so ties keep the order of the candidates.
+            found.sort_by(|a, b| b.score.total_cmp(&a.score));
+            found = self.separate(found);
+            let to_beat = found.get(k - 1).map_or(f32::NEG_INFINITY, |m| m.score);
+            count = candidates
+                .iter()
+                .take_while(|c| c.score + margin > to_beat)
+                .count();
+            if count == 0 {
+                break;
+            }
+        }
+        found.truncate(k);
+        if let Some(min_score) = self.cfg.min_score {
+            found.retain(|m| m.score >= min_score);
+        }
+        found
+    }
+
     /// Refines a full-resolution candidate beyond the search grid.
     ///
     /// For angle and scale in turn, the step is halved until it reaches the
     /// configured minimum, moving whenever a neighbour scores higher. Then
     /// parabolas through the neighbouring scores give the pose and, for that
     /// pose, the position. `offset` is the position of the searched region.
-    fn localize(&self, best: Candidate, offset: (usize, usize)) -> Match {
+    ///
+    /// Returns `None` if no pose within the limits fits the image.
+    fn localize(
+        &self,
+        best: Candidate,
+        axes: &[PoseAxis],
+        offset: (usize, usize),
+    ) -> Option<Match> {
         let _span = trace_span!("final_refinement").entered();
         let mut at = Located {
             x: best.x,
@@ -374,7 +431,19 @@ impl<P: Pixel> Search<'_, P> {
             pose: self.compiled.pose(0, best.pose),
             score: best.score,
         };
-        for axis in self.compiled.pose_axes(self.cfg.angles) {
+        for axis in axes {
+            // The grid extends up to half a step beyond the limits.
+            let limited = axis.limited(at.pose)?;
+            if limited != at.pose {
+                let unscored = Located {
+                    score: f32::NEG_INFINITY,
+                    ..at
+                };
+                at = self.climb(unscored, Some(limited));
+                if at.score == f32::NEG_INFINITY {
+                    return None;
+                }
+            }
             let mut step = axis.grid_step;
             while step > axis.min_step {
                 step = (0.5 * step).max(axis.min_step);
@@ -399,7 +468,7 @@ impl<P: Pixel> Search<'_, P> {
         let anchor = self.compiled.geometry(0).anchor;
         let x = (at.x - anchor.0) as f32 + shift_x + offset.0 as f32;
         let y = (at.y - anchor.1) as f32 + shift_y + offset.1 as f32;
-        Match {
+        Some(Match {
             center_x: x + 0.5 * (self.compiled.width() - 1) as f32,
             center_y: y + 0.5 * (self.compiled.height() - 1) as f32,
             x,
@@ -407,7 +476,21 @@ impl<P: Pixel> Search<'_, P> {
             angle_deg: wrap_deg(at.pose.angle_deg as f32),
             scale: at.pose.scale as f32,
             score: at.score,
+        })
+    }
+
+    /// Keeps matches, sorted best first, that are further than the minimum
+    /// distance from all better ones. Candidates can meet while localized.
+    fn separate(&self, found: Vec<Match>) -> Vec<Match> {
+        let distance = self.min_distance as f32;
+        let mut kept: Vec<Match> = Vec::with_capacity(found.len());
+        for m in found {
+            let near = |o: &Match| (m.x - o.x).abs() <= distance && (m.y - o.y).abs() <= distance;
+            if !kept.iter().any(near) {
+                kept.push(m);
+            }
         }
+        kept
     }
 
     /// Moves to `pose`, and to the best placement next to the current one, if

@@ -116,36 +116,51 @@ def zncc(a: np.ndarray, b: np.ndarray) -> float:
     return float((a * b).sum() / np.sqrt((a * a).sum() * (b * b).sum()))
 
 
+def knurled_disc(size: int) -> np.ndarray:
+    """A round part with a fine diamond pattern, on a plain background."""
+    s = SUPERSAMPLE
+    y, x = (np.mgrid[0 : size * s, 0 : size * s] + 0.5) / s
+    radius = np.hypot(x - 0.47 * size, y - 0.52 * size)
+    knurl = np.sin(1.33 * x + 0.62 * y) + np.sin(1.33 * x - 0.62 * y)
+    pixels = np.where(radius < 0.36 * size, 135 + 45 * knurl, 75)
+    pixels = np.where(radius < 0.13 * size, 205, pixels)
+    return pixels.reshape(size, s, size, s).mean(axis=(1, 3))
+
+
 def pyramid_figure() -> None:
     """The same patch, cut out before and after downsampling."""
-    rng = np.random.default_rng(1)
-    noise = Image.fromarray(rng.integers(0, 256, (256, 256), dtype=np.uint8))
-    texture = np.asarray(noise.filter(ImageFilter.GaussianBlur(0.8)), dtype=np.float64)
-    levels, side = 2, 96
+    levels, side = 2, 112
+    scene = knurled_disc(160)
     # Not a multiple of the downsampling factor: the usual case.
-    x, y = 82, 74
-    figure, axes = plt.subplots(2, 3, figsize=(8.4, 5.9), layout="constrained")
-    for row, (name, taps) in zip(axes, [("2×2 box", [1, 1]), ("[1 3 3 1]", [1, 3, 3, 1])]):
-        image, template = texture, texture[y : y + side, x : x + side]
+    x, y = 18, 26
+    figure, axes = plt.subplot_mosaic(
+        [["full", "t0", "i0", "d0"], ["full", "t1", "i1", "d1"]],
+        width_ratios=[1.9, 1, 1, 1],
+        figsize=(10, 4.5),
+        layout="constrained",
+    )
+    shown = {"cmap": "gray", "vmin": 30, "vmax": 225}
+    axes["full"].imshow(scene[y : y + side, x : x + side], **shown)
+    axes["full"].set_title("Template, full resolution")
+    for row, (name, taps) in enumerate([("2×2 average", [1, 1]), ("[1 3 3 1]/8", [1, 3, 3, 1])]):
+        image, template = scene, scene[y : y + side, x : x + side]
         for _ in range(levels):
             image, template = halve(image, taps), halve(template, taps)
-        scores = {
-            (dx, dy): zncc(image[dy : dy + side // 4, dx : dx + side // 4], template)
-            for dx in range(x // 4, x // 4 + 2)
-            for dy in range(y // 4, y // 4 + 2)
-        }
-        (dx, dy), score = max(scores.items(), key=lambda item: item[1])
-        patch = image[dy : dy + side // 4, dx : dx + side // 4]
-        limits = {"vmin": template.min(), "vmax": template.max()}
-        row[0].imshow(template, cmap="gray", **limits)
-        row[0].set_title(f"{name}: template", fontsize=10)
-        row[1].imshow(patch, cmap="gray", **limits)
-        row[1].set_title("image at the same place", fontsize=10)
-        spread = np.ptp(template)
-        row[2].imshow(patch - template, cmap="gray", vmin=-spread / 2, vmax=spread / 2)
-        row[2].set_title(f"difference, ZNCC {score:.2f}", fontsize=10)
-        for axis in row:
-            axis.set_axis_off()
+        small = side >> levels
+        patches = [
+            image[dy : dy + small, dx : dx + small]
+            for dx in range(x >> levels, (x >> levels) + 2)
+            for dy in range(y >> levels, (y >> levels) + 2)
+        ]
+        patch = max(patches, key=lambda patch: zncc(patch, template))
+        axes[f"t{row}"].imshow(template, **shown)
+        axes[f"t{row}"].set_title(f"{name}: template", fontsize=10)
+        axes[f"i{row}"].imshow(patch, **shown)
+        axes[f"i{row}"].set_title("same place in the image", fontsize=10)
+        axes[f"d{row}"].imshow(patch - template, cmap="gray", vmin=-97, vmax=97)
+        axes[f"d{row}"].set_title(f"difference, ZNCC {zncc(patch, template):.2f}", fontsize=10)
+    for axis in axes.values():
+        axis.set_axis_off()
     figure.savefig(OUT / "pyramid.png", dpi=110)
     plt.close(figure)
 

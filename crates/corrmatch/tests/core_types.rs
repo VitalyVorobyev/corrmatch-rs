@@ -1,9 +1,19 @@
 //! Construction and validation of views, images, templates and compiled templates.
 
 use corrmatch::{
-    CompileConfig, CorrMatchError, ImageView, MatchConfig, Matcher, OwnedImage, RotationSearch,
-    ScaleSearch, Template,
+    CompileConfig, CompiledTemplate, CorrMatchError, ImageView, MatchConfig, Matcher, OwnedImage,
+    RotationSearch, ScaleSearch, Template,
 };
+
+/// Matchers and templates are shared between threads.
+#[test]
+fn matchers_and_templates_are_send_and_sync() {
+    fn check<T: Send + Sync>() {}
+    check::<Matcher<u8>>();
+    check::<Matcher<u16>>();
+    check::<Matcher<f32>>();
+    check::<CompiledTemplate>();
+}
 
 #[test]
 fn views_reject_inconsistent_dimensions() {

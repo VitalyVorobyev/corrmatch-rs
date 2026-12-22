@@ -2,8 +2,8 @@
 //! scale, to a fraction of a pixel.
 //!
 //! The search runs from coarse to fine on an image pyramid and scores candidates
-//! with ZNCC or SSD. It needs no GPU and no system libraries, and its results
-//! are reproducible to the last bit.
+//! with ZNCC or SSD. It needs no GPU and no extra libraries, and its results
+//! are [reproducible](#determinism).
 //!
 //! ```
 //! use corrmatch::{CompileConfig, ImageView, MatchConfig, Matcher, RotationSearch, Template};
@@ -53,8 +53,10 @@
 //!
 //! # Determinism
 //! `u8` and `u16` sums are exact integers, and `f32` sums are always added in
-//! the same order. The number of threads and the CPU's vector extensions
-//! therefore do not affect the results.
+//! the same order. On one machine, neither the number of threads nor the `simd`
+//! feature affects the results. Rotated and scaled templates are rendered with
+//! the sine, cosine and logarithm of the platform, whose last digit can differ
+//! elsewhere.
 //!
 //! # Feature flags
 //! None is enabled by default.

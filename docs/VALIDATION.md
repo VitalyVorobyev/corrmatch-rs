@@ -11,13 +11,14 @@ from, or rendered into, synthetic scenes of four kinds (white noise, fine textur
 natural-looking structure, parts on a background) with added noise, and searched
 with default settings.
 
-| Search | Found | 0.2.6 | Limits | Largest error |
+| Search | Found | Limits | Median error | Largest error |
 |---|---|---|---|---|
-| Position | 720 of 720 | 708 | 1 px | 0.33 px |
-| Position and rotation | 128 of 128 | 120 | 1 px, 1° | 0.31 px, 0.69° |
-| Position, rotation and scale | 40 of 40 | not available | | 0.17 px, 0.22°, 0.0072 |
+| Position, on whole pixels | 720 of 720 | 1 px | 0.004 px | 0.33 px |
+| Position, between pixels | 720 of 720 | 1 px | 0.09 px | 0.56 px |
+| Position and rotation | 128 of 128 | 1 px, 1° | | 0.31 px, 0.69° |
+| Position, rotation and scale | 40 of 40 | 1 px, 1°, 0.02 | | 0.17 px, 0.22°, 0.0072 |
 
-The median error of the position search is 0.004 px.
+Between pixels, 95 % of the errors are below 0.17 px.
 
 **File cases** (`crates/corrmatch/tests/synthetic_validation.rs` and
 `crates/corrmatch-py/python/tests/test_synthetic.py`). The 15 cases in
