@@ -14,4 +14,4 @@ serde_json.workspace = true
 # schemars patch release must not be able to change it. Bump deliberately and
 # re-run `cargo xtask emit-schemas`. `preserve_order` keeps properties in
 # struct-declaration order.
-schemars = { version = "=1.2.2", features = ["preserve_order"] }
+schemars = { version = "=1.2.3", features = ["preserve_order"] }
