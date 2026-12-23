@@ -26,7 +26,7 @@ the browser.
 
 ```toml
 [dependencies]
-corrmatch = { version = "0.3", features = ["rayon", "simd"] }
+corrmatch = { version = "0.4", features = ["rayon", "simd"] }
 ```
 
 ```rust
@@ -129,22 +129,20 @@ the choices that decide whether this finds the object.
 
 ## Accuracy
 
-Default settings on synthetic images with noise, from
-[`tests/success_rate.rs`](https://github.com/VitalyVorobyev/corrmatch-rs/blob/main/crates/corrmatch/tests/success_rate.rs).
-Templates measure 32×32 to 160×24 pixels.
+Default settings on synthetic images with noise. Templates measure 32×32 to
+96×96 pixels, and the objects lie anywhere between pixels.
 
-| Search | Found | Largest error |
-|---|---|---|
-| Position | 1440 of 1440 | 0.56 px |
-| Position and rotation | 128 of 128 | 0.31 px, 0.69° |
-| Position, rotation and scale | 40 of 40 | 0.17 px, 0.22°, 0.7 % |
+| | Median error | 95 % below | Largest error |
+|---|---|---|---|
+| Position | 0.01 px | 0.022 px | 0.07 px |
+| Angle | 0.013° | 0.07° | 0.30° |
+| Scale | 0.03 % | 0.16 % | 0.27 % |
 
-Position errors depend on where the object lies on the pixel grid. Between
-pixels the median is 0.09 px, and 95 % are below 0.17 px; on whole pixels the median
-is 0.004 px. The largest errors come from the sub-pixel fit, which an uneven
-background next to the object can pull to one side.
+With a lighting gradient over the object, or a corner of it hidden, the medians stay
+below 0.02 px and 0.03°. In a separate test of how often the object is found, all 888
+trials succeeded.
 [Validation](https://github.com/VitalyVorobyev/corrmatch-rs/blob/main/docs/VALIDATION.md)
-describes these tests and the file-based cases.
+describes the tests. All of them use synthetic images.
 
 ## Speed
 

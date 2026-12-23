@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "corrmatch"
-version = "0.3.1"
+version = "0.4.0"
 description = "CPU-first template matching library for grayscale images"
 readme = "README.md"
 license = "MIT OR Apache-2.0"
