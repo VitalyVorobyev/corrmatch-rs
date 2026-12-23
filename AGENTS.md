@@ -41,8 +41,8 @@ changing them, run `cargo xtask emit-schemas` and update
    halving, each with an angle and a scale grid. Poses are rendered on first use.
 2. `Matcher::new(compiled, MatchConfig)` validates. `best_match` / `top_matches`:
    exhaustive scan at the coarsest level, local maxima, one candidate per object,
-   refinement level by level, then sub-pixel and sub-step localization of every
-   candidate that can still be among the best.
+   refinement level by level, then localization of every candidate that can still
+   be among the best: smaller pose steps, a parabola, and a least-squares fit.
 
 ### Modules in `crates/corrmatch/src/`
 - `config.rs`, `bank/` (compiled templates, pose grids), `search/` (matcher)

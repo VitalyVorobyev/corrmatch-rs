@@ -66,6 +66,8 @@ pub(crate) struct TemplateSampler {
     /// `filtered[l][p]` equals level `l` of the image pyramid at the pixel whose
     /// centre is `p + (2^l - 1) / 2`.
     filtered: Vec<Vec<f32>>,
+    /// Coefficients of the cubic B-spline through `filtered[0]` minus its mean.
+    spline: Vec<f32>,
 }
 
 impl TemplateSampler {
@@ -83,6 +85,7 @@ impl TemplateSampler {
             );
         }
         let mut sampler = Self {
+            spline: spline_coefficients(&base, width + 2 * pad),
             width,
             height,
             pad,
@@ -143,6 +146,45 @@ impl TemplateSampler {
         let top = data[0] + fx * (data[1] - data[0]);
         let bottom = data[stride] + fx * (data[stride + 1] - data[stride]);
         top + fy * (bottom - top)
+    }
+
+    /// Template width and height.
+    pub(crate) fn size(&self) -> (usize, usize) {
+        (self.width, self.height)
+    }
+
+    /// Value and gradient of a smooth surface through the full-resolution
+    /// template, at a position inside the template. A constant is subtracted
+    /// from the value.
+    #[inline]
+    pub(crate) fn smooth(&self, x: f64, y: f64) -> (f32, f32, f32) {
+        /// Cubic B-spline weights of four neighbours, and their derivatives.
+        fn weights(t: f32) -> ([f32; 4], [f32; 4]) {
+            let s = 1.0 - t;
+            let (first, last) = (s * s * s / 6.0, t * t * t / 6.0);
+            let second = 2.0 / 3.0 - t * t + 3.0 * last;
+            let (dfirst, dlast) = (-0.5 * s * s, 0.5 * t * t);
+            let dsecond = 1.5 * t * t - 2.0 * t;
+            (
+                [first, second, 1.0 - first - second - last, last],
+                [dfirst, dsecond, -dfirst - dsecond - dlast, dlast],
+            )
+        }
+        let dot =
+            |a: [f32; 4], b: [f32; 4]| (a[0] * b[0] + a[1] * b[1]) + (a[2] * b[2] + a[3] * b[3]);
+        let (x, y) = (x + self.pad as f64, y + self.pad as f64);
+        let (i, j) = (x as usize, y as usize);
+        let (wx, dx) = weights((x - i as f64) as f32);
+        let (wy, dy) = weights((y - j as f64) as f32);
+        let rows = self.spline[(j - 1) * self.stride() + i - 1..].chunks(self.stride());
+        let (mut value, mut slope) = ([0.0; 4], [0.0; 4]);
+        for ((row, w), d) in rows.zip(wy).zip(dy) {
+            for ((value, slope), &c) in value.iter_mut().zip(&mut slope).zip(row) {
+                *value += w * c;
+                *slope += d * c;
+            }
+        }
+        (dot(value, wx), dot(value, dx), dot(slope, wx))
     }
 
     /// Scores the template against itself in another pose at full resolution,
@@ -228,6 +270,55 @@ impl TemplateSampler {
     }
 }
 
+/// Coefficients of the cubic B-spline that passes through all pixels.
+///
+/// The mean is subtracted first, which keeps small differences between large
+/// `f32` values.
+fn spline_coefficients(pixels: &[f32], stride: usize) -> Vec<f32> {
+    let mean = pixels.iter().map(|&v| f64::from(v)).sum::<f64>() / pixels.len() as f64;
+    let mut data: Vec<f64> = pixels.iter().map(|&v| f64::from(v) - mean).collect();
+    let rows = data.len() / stride;
+    filter_columns(&mut data, stride);
+    data = transposed(&data, stride);
+    filter_columns(&mut data, rows);
+    data = transposed(&data, rows);
+    data.into_iter().map(|v| v as f32).collect()
+}
+
+/// Inverts `[1 4 1] / 6` along the columns, as if the first and last row were
+/// repeated forever.
+fn filter_columns(data: &mut [f64], stride: usize) {
+    // The inverse is a recursive filter, run down and then up.
+    let pole = 3f64.sqrt() - 2.0;
+    let settled = 1.0 / (1.0 - pole);
+    let end: Vec<f64> = data[data.len() - stride..].to_vec();
+    data[..stride].iter_mut().for_each(|v| *v *= settled);
+    for y in 1..data.len() / stride {
+        let (above, below) = data.split_at_mut(y * stride);
+        for (v, last) in below[..stride].iter_mut().zip(&above[(y - 1) * stride..]) {
+            *v += pole * last;
+        }
+    }
+    let last = data.len() - stride;
+    for (v, end) in data[last..].iter_mut().zip(end) {
+        let limit = end * settled;
+        *v = -pole * (limit * settled + (*v - limit) / (1.0 - pole * pole));
+    }
+    for y in (0..data.len() / stride - 1).rev() {
+        let (above, below) = data.split_at_mut((y + 1) * stride);
+        for (v, next) in above[y * stride..].iter_mut().zip(&below[..stride]) {
+            *v = pole * (next - *v);
+        }
+    }
+    data.iter_mut().for_each(|v| *v *= 6.0);
+}
+
+fn transposed(data: &[f64], stride: usize) -> Vec<f64> {
+    (0..stride)
+        .flat_map(|x| data.iter().skip(x).step_by(stride).copied())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -274,6 +365,32 @@ mod tests {
             assert_eq!(plan.pixels(), data);
             let anchor = LevelGeometry::new(width, height, 0).anchor;
             assert_eq!(plan.origin(), (-anchor.0, -anchor.1));
+        }
+    }
+
+    #[test]
+    fn the_smooth_surface_passes_through_the_pixels() {
+        let (width, height) = (23, 9);
+        let data = texture(width, height);
+        let view = ImageView::from_slice(&data, width, height).unwrap();
+        let sampler = TemplateSampler::new(view, 0);
+        let constant = f32::from(data[0]) - sampler.smooth(0.0, 0.0).0;
+        for (i, &pixel) in data.iter().enumerate() {
+            let (x, y) = ((i % width) as f64, (i / width) as f64);
+            let value = sampler.smooth(x, y).0 + constant;
+            assert!((value - f32::from(pixel)).abs() < 1e-2);
+        }
+        // The derivatives are those of the value.
+        let step = 1.0 / 64.0;
+        for (x, y) in [(3.3, 4.8), (10.0, 5.5), (20.9, 2.1)] {
+            let (_, du, dv) = sampler.smooth(x, y);
+            let slope = |dx: f64, dy: f64| {
+                let difference =
+                    sampler.smooth(x + dx, y + dy).0 - sampler.smooth(x - dx, y - dy).0;
+                difference / (2.0 * step) as f32
+            };
+            assert!((slope(step, 0.0) - du).abs() < 0.05, "{x}, {y}");
+            assert!((slope(0.0, step) - dv).abs() < 0.05, "{x}, {y}");
         }
     }
 

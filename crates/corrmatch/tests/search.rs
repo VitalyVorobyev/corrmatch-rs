@@ -148,7 +148,8 @@ fn template_as_large_as_the_image() {
             view(&image, 96),
             1,
         )[0];
-        assert_eq!((m.x, m.y, m.score), (0.0, 0.0, 1.0));
+        assert!(m.x.abs() < 1e-3 && m.y.abs() < 1e-3, "{m:?}");
+        assert_eq!(m.score, 1.0);
     }
 }
 

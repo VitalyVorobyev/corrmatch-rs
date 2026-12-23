@@ -210,3 +210,81 @@ pub fn transform(
     }
     out
 }
+
+/// A scene that is known at every position, not only at the pixels.
+pub type Field = Box<dyn Fn(f64, f64) -> f64 + Send + Sync>;
+
+/// Random waves, weaker the shorter they are. The shortest are 3.8 pixels long.
+pub fn waves(seed: u64) -> Field {
+    use std::f64::consts::TAU;
+    let mut rng = Rng::new(seed);
+    let mut unit = || f64::from(rng.unit());
+    let waves: Vec<[f64; 4]> = (0..60)
+        .map(|_| {
+            let frequency = 0.05 + 1.6 * unit() * unit();
+            let (sin, cos) = (TAU * unit()).sin_cos();
+            let amplitude = 1.0 / (0.3 + frequency);
+            [frequency * cos, frequency * sin, TAU * unit(), amplitude]
+        })
+        .collect();
+    let power: f64 = waves.iter().map(|w| 0.5 * w[3] * w[3]).sum();
+    let gain = 45.0 / power.sqrt();
+    Box::new(move |x, y| {
+        let sum: f64 = waves
+            .iter()
+            .map(|[a, b, phase, amplitude]| amplitude * (a * x + b * y + phase).sin())
+            .sum();
+        128.0 + gain * sum
+    })
+}
+
+/// Overlapping rectangles and disks around the origin, with edges about one
+/// pixel wide.
+pub fn shapes(seed: u64) -> Field {
+    let mut rng = Rng::new(seed);
+    let mut between = |low: f64, high: f64| low + (high - low) * f64::from(rng.unit());
+    let shapes: Vec<[f64; 6]> = (0..60)
+        .map(|_| {
+            [
+                between(-70.0, 70.0),
+                between(-70.0, 70.0),
+                between(3.0, 17.0),
+                between(3.0, 17.0),
+                between(20.0, 235.0),
+                between(0.0, 1.0),
+            ]
+        })
+        .collect();
+    Box::new(move |x, y| {
+        shapes
+            .iter()
+            .fold(110.0, |value, [cx, cy, rx, ry, level, kind]| {
+                let (dx, dy) = ((x - cx).abs(), (y - cy).abs());
+                let outside = if *kind < 0.5 {
+                    dx.hypot(dy) - rx
+                } else {
+                    (dx - rx).max(dy - ry)
+                };
+                value + (level - value) / (1.0 + (outside / 0.35).exp())
+            })
+    })
+}
+
+/// Pixels of `field` with its origin at `to`, rotated and scaled. Exact up to
+/// `f32` rounding.
+pub fn observe(
+    field: &Field,
+    (width, height): (usize, usize),
+    to: (f64, f64),
+    angle_deg: f64,
+    scale: f64,
+) -> Vec<f32> {
+    let (sin, cos) = angle_deg.to_radians().sin_cos();
+    (0..width * height)
+        .map(|i| {
+            let dx = ((i % width) as f64 - to.0) / scale;
+            let dy = ((i / width) as f64 - to.1) / scale;
+            field(cos * dx + sin * dy, cos * dy - sin * dx) as f32
+        })
+        .collect()
+}

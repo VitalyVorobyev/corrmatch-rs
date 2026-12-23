@@ -86,6 +86,10 @@ enum AxisKind {
 }
 
 impl PoseAxis {
+    pub(crate) fn is_angle(&self) -> bool {
+        matches!(self.kind, AxisKind::Angle { .. })
+    }
+
     /// Moves a pose along the axis, or returns `None` if that leaves the
     /// searched range.
     pub(crate) fn shifted(&self, pose: Pose, step: f64) -> Option<Pose> {
@@ -107,11 +111,17 @@ impl PoseAxis {
     /// Moves a pose to the nearest one inside the limit, or returns `None` if
     /// that is outside the compiled range.
     pub(crate) fn limited(&self, pose: Pose) -> Option<Pose> {
-        let angle_deg = match self.kind {
-            AxisKind::Angle { limit, .. } => limit.clamp(pose.angle_deg),
-            AxisKind::Scale { .. } => pose.angle_deg,
+        let limited = match self.kind {
+            AxisKind::Angle { limit, .. } => Pose {
+                angle_deg: limit.clamp(pose.angle_deg),
+                ..pose
+            },
+            AxisKind::Scale { min, max } => Pose {
+                scale: pose.scale.clamp(min, max),
+                ..pose
+            },
         };
-        self.shifted(Pose { angle_deg, ..pose }, 0.0)
+        self.shifted(limited, 0.0)
     }
 }
 
@@ -271,6 +281,10 @@ impl<P: Pixel> CompiledTemplate<P> {
                 found.center_y + sin * x + cos * y,
             )
         })
+    }
+
+    pub(crate) fn sampler(&self) -> &TemplateSampler {
+        &self.sampler
     }
 
     pub(crate) fn geometry(&self, level: usize) -> &LevelGeometry {

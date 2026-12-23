@@ -6,10 +6,6 @@ out of scope.
 
 ## Under consideration
 
-- **Least-squares refinement** of the final position, angle and scale. The current
-  parabola through the best score and its neighbours is off by 0.09 px in
-  the median for objects between pixels, and by up to 0.6 px if the background next to
-  the object is uneven.
 - **Masked templates** in the main search. Today the whole rectangle counts, so
   background around the object lowers the score. `lowlevel::MaskedTemplate` scores
   masks already, but without a pyramid.
