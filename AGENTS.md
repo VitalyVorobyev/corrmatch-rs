@@ -30,6 +30,7 @@ Python: `cd crates/corrmatch-py && maturin develop --release && pytest python/te
 - `xtask/` - `cargo xtask emit-schemas [--check]` writes the JSON Schemas
 - `synthetic_cases/` - ground-truth images, written by `tools/synth_cases/`
 - `tools/figures.py` - regenerates the images in `book/images/`
+- `tools/photo_accuracy.py` - accuracy on photographs with known shifts
 
 The configuration types in `crates/corrmatch/src/config.rs` are the only
 definition: the CLI, Python and npm packages use them through serde. After

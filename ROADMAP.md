@@ -13,9 +13,10 @@ out of scope.
 - **Faster search for small templates.** Those of about 32 pixels cannot be halved
   often, so the exhaustive scan is large, above all with rotation. An early exit
   based on a bound of the score would help.
-- **Validation on photographs** with known poses. All current tests use synthetic
-  scenes.
-- **Benchmarks on x86-64.**
+- **Validation on camera images** of an object at known poses, with real lighting
+  changes and perspective.
+- **Benchmarks on x86-64.** The workflow `bench.yml` compares two versions there, but
+  no results are published yet.
 
 ## Known limits
 

@@ -1,0 +1,46 @@
+# Started by hand: benchmarks two states of the code on the same x86-64 machine.
+# GitHub's machines are shared, so differences below about 10 % mean nothing.
+name: Benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      baseline:
+        description: "Tag, branch or commit to compare with"
+        required: true
+        default: v0.3.1
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    name: x86-64
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      BASELINE: ${{ inputs.baseline }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: CPU
+        run: lscpu | grep -E "Model name|Flags" | cut -c1-400
+
+      - name: Benchmark the baseline
+        run: |
+          git worktree add ../baseline "$(git rev-parse --verify "$BASELINE^{commit}" || git rev-parse --verify "origin/$BASELINE^{commit}")"
+          cd ../baseline
+          cargo bench -p corrmatch --features rayon,simd --bench pipeline -- --save-baseline before
+
+      - name: Benchmark this version
+        run: |
+          cargo bench -p corrmatch --features rayon,simd --bench pipeline -- --baseline before | tee bench.txt
+          { echo '```'; grep -E "time:|change:" bench.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Without the simd feature
+        run: cargo bench -p corrmatch --features rayon --bench pipeline -- --save-baseline no-simd

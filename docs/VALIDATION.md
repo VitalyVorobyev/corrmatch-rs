@@ -46,5 +46,26 @@ cargo test -p corrmatch --all-features --test accuracy -- --nocapture
 cargo test -p corrmatch --all-features --test synthetic_validation -- --nocapture
 ```
 
-All scenes are synthetic. They do not show how the matcher copes with real optics,
-perspective or changing surfaces.
+## On photographs
+
+`tools/photo_accuracy.py` reduces a photograph by averaging 4×4 pixels, from
+different starting pixels. The same real scene then appears shifted by exactly known
+fractions of a pixel. It is run by hand and needs a folder of sharp photographs.
+
+| Photographs | Template | Search | Position | 95 % below | Angle | Above 0.5 px |
+|---|---|---|---|---|---|---|
+| Machine parts and buildings | 32×32 | position | 0.010 px | 0.12 px | | 4.3 % |
+| | 32×32 | ±10° | 0.010 px | 0.12 px | 0.018° | 4.6 % |
+| | 64×64 | position | 0.009 px | 0.17 px | | 1.8 % |
+| | 64×64 | ±10° | 0.010 px | 0.18 px | 0.006° | 2.0 % |
+| Retina, low contrast | 32×32 | position | 0.070 px | 0.25 px | | 0.7 % |
+| | 32×32 | ±10° | 0.072 px | 0.25 px | 0.056° | 1.3 % |
+| | 64×64 | position | 0.063 px | 0.23 px | | 2.8 % |
+| | 64×64 | ±10° | 0.065 px | 0.23 px | 0.022° | 3.3 % |
+
+Medians, without the errors above 0.5 px. The templates are cut at random places with
+some contrast, so some show little more than one straight edge, along which the
+position is not determined. The images are 7 photographs from Wikimedia Commons and
+12 from the High-Resolution Fundus database (green channel).
+
+No test covers perspective, changing surfaces, or two separate exposures of a camera.
