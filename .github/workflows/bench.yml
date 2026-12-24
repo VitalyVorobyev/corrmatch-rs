@@ -43,7 +43,7 @@ jobs:
       - name: Benchmark this version
         run: |
           cargo bench -p corrmatch --features rayon,simd --bench pipeline -- --baseline before | tee bench.txt
-          { echo '```'; grep -E "time:|change:" bench.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          { echo '```'; grep -E "^[a-z_]+/|time:|change:" bench.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Without the simd feature
         run: cargo bench -p corrmatch --features rayon --bench pipeline -- --save-baseline no-simd

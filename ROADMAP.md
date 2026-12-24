@@ -15,8 +15,6 @@ out of scope.
   based on a bound of the score would help.
 - **Validation on camera images** of an object at known poses, with real lighting
   changes and perspective.
-- **Benchmarks on x86-64.** The workflow `bench.yml` compares two versions there, but
-  no results are published yet.
 
 ## Known limits
 
