@@ -29,8 +29,8 @@ x86-64 (AMD EPYC 9V74, a virtual machine of GitHub Actions):
 | ±20° and scale 0.8 to 1.2, 640×480 | ZNCC | | | 22 | |
 
 Without `simd`, the searches on x86-64 take 1.2 to 1.9 times as long; large templates
-gain most from it. Preparing a 128×128 template for any rotation takes 0.6 ms on the
-M4 Pro and 1.7 ms on x86-64.
+gain most from it. Preparing a 128×128 template for any rotation takes 0.4 ms on the
+M4 Pro.
 
 Measured on 24 December 2026. The M4 Pro was running other programs, so its numbers
 are the fastest of many samples; those for x86-64 are typical values.

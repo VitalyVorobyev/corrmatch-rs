@@ -18,8 +18,8 @@
 
 ### Changed
 
-- Compiling a 128×128 template takes a third less time, as fast as in 0.3.1. With
-  many candidates, only the matches that are returned are fitted.
+- Compiling a 128×128 template takes a third less time on an Apple M4 Pro, as in
+  0.3.1. Only the matches that are returned are fitted.
 
 ## 0.4.0 - 2026-12-24
 
