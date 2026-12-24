@@ -233,3 +233,91 @@ fn undetermined_directions_stay_at_the_start() {
         assert!((m.center_y - 79.3).abs() < 0.05, "{m:?}");
     }
 }
+
+/// Noise in the template must not pull the match towards the places where
+/// interpolation smooths it, halfway between pixels.
+#[test]
+fn a_noisy_template_of_low_contrast_does_not_attract_half_pixels() {
+    let size = (64, 64);
+    let mut pull = 0.0;
+    let mut count = 0.0;
+    for trial in 0..40u64 {
+        let field = waves(trial);
+        let faint = |image: Vec<f32>, seed| {
+            let image: Vec<f32> = image.iter().map(|v| 128.0 + 0.1 * (v - 128.0)).collect();
+            quantize(&image, 1.0, seed)
+        };
+        let template = faint(observe(&field, size, middle(size), 0.0, 1.0), 2 * trial);
+        for quarter in [-0.25, 0.25] {
+            let to = (79.5 + quarter, 79.5 - quarter);
+            let image = observe(&field, (SIZE, SIZE), to, 0.0, 1.0);
+            let image = faint(image, 2 * trial + 1);
+            let compile = CompileConfig::default();
+            let m = best(
+                template.clone(),
+                size,
+                &image,
+                &compile,
+                MatchConfig::default(),
+            );
+            // The template's centre is at half a pixel, so 0.25 is halfway there.
+            let sign = quarter.signum() as f32;
+            pull += sign * (m.center_x - to.0 as f32) - sign * (m.center_y - to.1 as f32);
+            count += 2.0;
+        }
+    }
+    let pull = pull / count;
+    println!("pull towards half pixels: {pull:.4}");
+    assert!(pull.abs() < 0.01, "{pull}");
+}
+
+/// The object lies half a pixel outside, or the noise leads along a stripe.
+#[test]
+fn matches_stay_inside_the_region() {
+    let size = (48, 48);
+    let stripes: Field = Box::new(|_, y| 128.0 + 60.0 * (0.15 * y).sin());
+    for trial in 0..20 {
+        let template = quantize(
+            &observe(&stripes, size, middle(size), 0.0, 1.0),
+            NOISE,
+            100 + trial,
+        );
+        let image = quantize(
+            &observe(&stripes, (SIZE, SIZE), (79.5, 79.3), 0.0, 1.0),
+            NOISE,
+            trial,
+        );
+        for region in [Region::new(56, 45, 48, 70), Region::new(56, 30, 48, 73)] {
+            let cfg = MatchConfig::default().with_region(region);
+            let m = best(
+                template.clone(),
+                size,
+                &image,
+                &CompileConfig::default(),
+                cfg,
+            );
+            assert_eq!(m.x, 56.0, "{m:?}");
+            let last = (region.y + region.height - size.1) as f32;
+            assert!(m.y >= region.y as f32 && m.y <= last, "{m:?}");
+        }
+    }
+}
+
+#[test]
+fn the_fit_can_be_disabled() {
+    let size = (64, 64);
+    let compile = CompileConfig::default().with_rotation(RotationSearch::between(-25.0, 25.0));
+    for trial in 0..10 {
+        let field = waves(trial);
+        let (to, angle, _) = place(&mut Rng::new(trial), true, false);
+        let template = quantize(&observe(&field, size, middle(size), 0.0, 1.0), NOISE, 50);
+        let image = observe(&field, (SIZE, SIZE), to, angle, 1.0);
+        let image = quantize(&image, NOISE, trial);
+        let run = |cfg| best(template.clone(), size, &image, &compile, cfg);
+        let fitted = run(MatchConfig::default());
+        let quick = run(MatchConfig::default().with_least_squares(false));
+        assert_eq!(fitted.score, quick.score);
+        assert_ne!(fitted, quick);
+        assert!(errors(&quick, to, angle, 1.0)[0] < 0.6, "{quick:?}");
+    }
+}

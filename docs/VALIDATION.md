@@ -24,14 +24,15 @@ Median errors, with noise of 4 grey levels in all cases:
 
 | Condition | Position | Angle | Scale |
 |---|---|---|---|
-| Noise only | 0.008 to 0.011 px | 0.010° to 0.013° | 0.03 % |
-| Gradient of 30 grey levels over the object | 0.010 to 0.014 px | 0.013° to 0.018° | 0.03 % |
-| A seventh of the object hidden | 0.011 to 0.015 px | 0.026° to 0.028° | 0.05 % |
+| Noise only | 0.008 to 0.010 px | 0.011° to 0.014° | 0.03 % |
+| Gradient of 30 grey levels over the object | 0.010 to 0.013 px | 0.013° to 0.016° | 0.03 % |
+| A seventh of the object hidden | 0.014 to 0.015 px | 0.020° to 0.029° | 0.05 % |
 
 The ranges cover searches for position only, with rotation, and with rotation and
-scale. With noise only, the largest errors are 0.07 px, 0.30° and 0.27 %. Some
+scale. With noise only, the largest errors are 0.08 px, 0.30° and 0.25 %. Some
 objects with a hidden corner are not found at all. `u8`, `u16` and `f32` images,
-ZNCC and SSD are equally accurate.
+ZNCC and SSD are equally accurate. With a contrast of a tenth and noise in the
+template too, positions are pulled by less than 0.01 px towards half pixels.
 
 **File cases** (`crates/corrmatch/tests/synthetic_validation.rs` and
 `crates/corrmatch-py/python/tests/test_synthetic.py`). The 15 cases in
@@ -54,14 +55,14 @@ fractions of a pixel. It is run by hand and needs a folder of sharp photographs.
 
 | Photographs | Template | Search | Position | 95 % below | Angle | Above 0.5 px |
 |---|---|---|---|---|---|---|
-| Machine parts and buildings | 32×32 | position | 0.010 px | 0.12 px | | 4.3 % |
-| | 32×32 | ±10° | 0.010 px | 0.12 px | 0.018° | 4.6 % |
-| | 64×64 | position | 0.009 px | 0.17 px | | 1.8 % |
-| | 64×64 | ±10° | 0.010 px | 0.18 px | 0.006° | 2.0 % |
-| Retina, low contrast | 32×32 | position | 0.070 px | 0.25 px | | 0.7 % |
-| | 32×32 | ±10° | 0.072 px | 0.25 px | 0.056° | 1.3 % |
-| | 64×64 | position | 0.063 px | 0.23 px | | 2.8 % |
-| | 64×64 | ±10° | 0.065 px | 0.23 px | 0.022° | 3.3 % |
+| Machine parts and buildings | 32×32 | position | 0.007 px | 0.04 px | | 3.6 % |
+| | 32×32 | ±10° | 0.007 px | 0.05 px | 0.017° | 4.1 % |
+| | 64×64 | position | 0.005 px | 0.03 px | | 1.5 % |
+| | 64×64 | ±10° | 0.006 px | 0.03 px | 0.005° | 1.5 % |
+| Retina, low contrast | 32×32 | position | 0.028 px | 0.10 px | | 0.1 % |
+| | 32×32 | ±10° | 0.028 px | 0.10 px | 0.053° | 0.4 % |
+| | 64×64 | position | 0.013 px | 0.05 px | | 0.0 % |
+| | 64×64 | ±10° | 0.013 px | 0.06 px | 0.016° | 0.4 % |
 
 Medians, without the errors above 0.5 px. The templates are cut at random places with
 some contrast, so some show little more than one straight edge, along which the

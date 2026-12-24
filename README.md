@@ -112,6 +112,7 @@ matter most:
 | `metric` | `Zncc` | `Ssd` if brightness and contrast are fixed and should matter |
 | `min_distance` | ¼ of the shorter side | Matches closer than this are one object |
 | `beam_width` | 8 | Raise it if a clear match is missed; the search takes longer |
+| `least_squares` | `true` | `false` saves up to 0.6 ms per search if you refine matches yourself |
 
 **Conventions.** Pixel centres have integer coordinates, x points right and y
 down. Positive angles turn clockwise on screen, about the template centre.
@@ -134,16 +135,16 @@ Default settings on synthetic images with noise. Templates measure 32×32 to
 
 | | Median error | 95 % below | Largest error |
 |---|---|---|---|
-| Position | 0.01 px | 0.022 px | 0.07 px |
-| Angle | 0.013° | 0.07° | 0.30° |
-| Scale | 0.03 % | 0.16 % | 0.27 % |
+| Position | 0.01 px | 0.022 px | 0.08 px |
+| Angle | 0.014° | 0.08° | 0.30° |
+| Scale | 0.03 % | 0.17 % | 0.25 % |
 
 With a lighting gradient over the object, or a corner of it hidden, the medians stay
 below 0.02 px and 0.03°. In a separate test of how often the object is found, all 888
 trials succeeded.
 [Validation](https://github.com/VitalyVorobyev/corrmatch-rs/blob/main/docs/VALIDATION.md)
 describes the tests. On photographs of machine parts, shifted by known fractions of a
-pixel, the medians are 0.01 px and 0.02° as well.
+pixel, the medians are below 0.01 px and 0.02°.
 
 ## Speed
 

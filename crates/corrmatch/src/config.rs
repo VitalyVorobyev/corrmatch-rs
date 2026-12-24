@@ -339,6 +339,13 @@ pub struct MatchConfig {
     /// How far, in pixels of the finer level, to search around a candidate.
     #[cfg_attr(feature = "schemars", schemars(range(min = 1), extend("x-unit" = "px")))]
     pub roi_radius: usize,
+    /// Fits the position, angle and scale of every returned match to the pixels.
+    ///
+    /// Without it they come from parabolas through neighbouring scores, which
+    /// takes less time and is less accurate. That is enough if the caller refines
+    /// the matches itself: the position is then within half a pixel of the best
+    /// scoring one. Scores are the same either way.
+    pub least_squares: bool,
 }
 
 impl Default for MatchConfig {
@@ -353,6 +360,7 @@ impl Default for MatchConfig {
             angles: None,
             beam_width: 8,
             roi_radius: 4,
+            least_squares: true,
         }
     }
 }
@@ -368,6 +376,7 @@ impl MatchConfig {
         with_angles(angles: AngleRange),
         with_beam_width(beam_width: usize),
         with_roi_radius(roi_radius: usize),
+        with_least_squares(least_squares: bool),
     }
 
     /// Checks all parameters.

@@ -47,7 +47,8 @@
         "region": null,
         "angles": null,
         "beam_width": 8,
-        "roi_radius": 4
+        "roi_radius": 4,
+        "least_squares": true
       }
     }
   },
@@ -265,6 +266,11 @@
           "minimum": 1,
           "default": 4,
           "x-unit": "px"
+        },
+        "least_squares": {
+          "description": "Fits the position, angle and scale of every returned match to the pixels.\n\nWithout it they come from parabolas through neighbouring scores, which\ntakes less time and is less accurate. That is enough if the caller refines\nthe matches itself: the position is then within half a pixel of the best\nscoring one. Scores are the same either way.",
+          "type": "boolean",
+          "default": true
         }
       },
       "additionalProperties": false
