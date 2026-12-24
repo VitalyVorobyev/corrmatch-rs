@@ -14,7 +14,7 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/VitalyVorobyev/corrmatch-rs"
 homepage = "https://vitalyvorobyev.github.io/corrmatch-rs/"
 rust-version = "1.91"
-version = "0.3.1"
+version = "0.4.0"
 
 [workspace.dependencies]
 thiserror = "2"
@@ -35,7 +35,7 @@ numpy = "0.30"
 ndarray = "0.17"
 pyo3-build-config = "0.30"
 
-corrmatch = { version = "0.3", path = "crates/corrmatch", features = ["image-io", "tracing", "rayon", "simd"] }
+corrmatch = { version = "0.4", path = "crates/corrmatch", features = ["image-io", "tracing", "rayon", "simd"] }
 
 # The matcher is pure number crunching: unoptimised tests take minutes. Debug
 # assertions and overflow checks stay on.

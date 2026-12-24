@@ -24,7 +24,7 @@
 <rect x="836" y="50" width="176" height="96" rx="8" fill="#ffffff" stroke="#898781"/>
 <text x="924.0" y="80" text-anchor="middle" font-size="16" font-weight="600" fill="#0b0b0b">Localize</text>
 <text x="924.0" y="104" text-anchor="middle" font-size="13" fill="#52514e">Halve angle and scale</text>
-<text x="924.0" y="122" text-anchor="middle" font-size="13" fill="#52514e">steps, fit a parabola</text>
+<text x="924.0" y="122" text-anchor="middle" font-size="13" fill="#52514e">steps, least-squares fit</text>
 <path d="M778 149v14q0 6-6 6H668q-6 0-6-6v-10" fill="none" stroke="#52514e" stroke-width="1.5" marker-end="url(#a)"/>
 <text x="720.0" y="190" text-anchor="middle" font-size="13" fill="#52514e">down to full resolution</text>
 <text x="108.0" y="34" text-anchor="middle" font-size="13" fill="#52514e">per template</text>

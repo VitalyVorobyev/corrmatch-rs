@@ -45,6 +45,7 @@ pub struct MaskedTemplate<P = u8> {
 
 /// A local maximum of the score. Positions are the top-left corner of the
 /// template, in whole pixels.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Peak {
     /// Column.

@@ -30,6 +30,7 @@ Python: `cd crates/corrmatch-py && maturin develop --release && pytest python/te
 - `xtask/` - `cargo xtask emit-schemas [--check]` writes the JSON Schemas
 - `synthetic_cases/` - ground-truth images, written by `tools/synth_cases/`
 - `tools/figures.py` - regenerates the images in `book/images/`
+- `tools/photo_accuracy.py` - accuracy on photographs with known shifts
 
 The configuration types in `crates/corrmatch/src/config.rs` are the only
 definition: the CLI, Python and npm packages use them through serde. After
@@ -41,8 +42,8 @@ changing them, run `cargo xtask emit-schemas` and update
    halving, each with an angle and a scale grid. Poses are rendered on first use.
 2. `Matcher::new(compiled, MatchConfig)` validates. `best_match` / `top_matches`:
    exhaustive scan at the coarsest level, local maxima, one candidate per object,
-   refinement level by level, then sub-pixel and sub-step localization of every
-   candidate that can still be among the best.
+   refinement level by level, then localization of every candidate that can still
+   be among the best: smaller pose steps, a parabola, and a least-squares fit.
 
 ### Modules in `crates/corrmatch/src/`
 - `config.rs`, `bank/` (compiled templates, pose grids), `search/` (matcher)

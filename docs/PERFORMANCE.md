@@ -38,3 +38,9 @@ cargo bench -p corrmatch --features rayon,simd --bench pipeline
 To compare two states of the code, add `-- --save-baseline before` to the first
 run and `-- --baseline before` to the second. For the stages of a single search,
 use `corrmatch-cli --config config.json --trace`.
+
+The workflow `bench.yml` compares a version with an earlier one on x86-64:
+
+```bash
+gh workflow run bench.yml -f baseline=v0.3.1
+```

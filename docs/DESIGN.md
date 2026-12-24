@@ -48,3 +48,24 @@ the score most for objects between two grid poses, which can therefore overtake
 others. The template shows by how much: its score against itself, half a step away.
 Every candidate within twice that loss of the best ones is refined before the final
 ranking.
+
+## The last hundredths of a pixel
+
+The peak of the score is not exactly where the object is: the score is known only
+at whole pixels, and uneven lighting or a covered corner shifts it. The last step
+therefore compares pixels instead of scores. A least-squares fit finds the position,
+angle and scale at which the template explains the image best, together with an
+offset, a gain and a linear gradient of the brightness.
+
+- **The template is interpolated, not the image.** Interpolating a noisy image
+  smooths it by an amount that depends on the position, which biases the result. A
+  cubic B-spline through the template pixels keeps fine detail in place.
+- **Pixels that do not fit lose weight.** This ignores a covered corner or a
+  reflection.
+- **The fit starts from the refined pose.** From the raw grid, the ends of a long
+  template can start half a pixel off, and the fit may settle on a wrong angle.
+- **It stays near the start** in directions the template does not determine, such
+  as along stripes. If it moves too far away, the result of the parabola is kept.
+
+About 4000 pixels are enough, so the cost hardly grows with the template. The fit
+does not change the score, which is that of the nearest whole-pixel position.

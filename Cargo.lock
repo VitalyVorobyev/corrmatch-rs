@@ -220,7 +220,7 @@ checksum = "8f7f11958434c85b6efac08f8299dc08bd263184ce080232e2168940cda4368e"
 
 [[package]]
 name = "corrmatch"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "criterion",
  "image",
@@ -236,7 +236,7 @@ dependencies = [
 
 [[package]]
 name = "corrmatch-cli"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "clap",
  "corrmatch",
@@ -248,7 +248,7 @@ dependencies = [
 
 [[package]]
 name = "corrmatch-py"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "corrmatch",
  "ndarray",
@@ -261,7 +261,7 @@ dependencies = [
 
 [[package]]
 name = "corrmatch-wasm"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "corrmatch",
  "image",

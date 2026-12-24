@@ -6,6 +6,7 @@
 //! full resolution.
 
 pub(crate) mod candidates;
+mod least_squares;
 mod refine;
 
 use crate::bank::{CompiledTemplate, PoseAxis, PoseIndex};
@@ -16,6 +17,7 @@ use crate::kernel::scan::{Placements, ScoreParams, Scorer};
 use crate::kernel::window::WindowSums;
 use crate::pixel::Pixel;
 use crate::search::candidates::{suppress, Candidate, TopK};
+use crate::search::least_squares::Placement;
 use crate::search::refine::peak_offset;
 use crate::template::plan::TemplatePlan;
 use crate::template::sampler::Pose;
@@ -413,9 +415,10 @@ impl<P: Pixel> Search<'_, P> {
     /// Refines a full-resolution candidate beyond the search grid.
     ///
     /// For angle and scale in turn, the step is halved until it reaches the
-    /// configured minimum, moving whenever a neighbour scores higher. Then
-    /// parabolas through the neighbouring scores give the pose and, for that
-    /// pose, the position. `offset` is the position of the searched region.
+    /// configured minimum, moving whenever a neighbour scores higher. Parabolas
+    /// through the neighbouring scores then give the pose and, for that pose,
+    /// the position. From there, least squares fit all of them together; the
+    /// score is not affected. `offset` is the position of the searched region.
     ///
     /// Returns `None` if no pose within the limits fits the image.
     fn localize(
@@ -466,15 +469,26 @@ impl<P: Pixel> Search<'_, P> {
         let shift_x = peak_offset(scores[1][0], scores[1][1], scores[1][2]);
         let shift_y = peak_offset(scores[0][1], scores[1][1], scores[2][1]);
         let anchor = self.compiled.geometry(0).anchor;
-        let x = (at.x - anchor.0) as f32 + shift_x + offset.0 as f32;
-        let y = (at.y - anchor.1) as f32 + shift_y + offset.1 as f32;
+        let half = (
+            0.5 * (self.compiled.width() - 1) as f64,
+            0.5 * (self.compiled.height() - 1) as f64,
+        );
+        let start = Placement {
+            x: f64::from(at.x - anchor.0) + f64::from(shift_x) + half.0,
+            y: f64::from(at.y - anchor.1) + f64::from(shift_y) + half.1,
+            pose: at.pose,
+        };
+        let image = self.pyramid.level(0);
+        let end = least_squares::refine(self.compiled.sampler(), image, start, axes);
+        let Placement { x, y, pose } = end.unwrap_or(start);
+        let (x, y) = (x + offset.0 as f64, y + offset.1 as f64);
         Some(Match {
-            center_x: x + 0.5 * (self.compiled.width() - 1) as f32,
-            center_y: y + 0.5 * (self.compiled.height() - 1) as f32,
-            x,
-            y,
-            angle_deg: wrap_deg(at.pose.angle_deg as f32),
-            scale: at.pose.scale as f32,
+            center_x: x as f32,
+            center_y: y as f32,
+            x: (x - half.0) as f32,
+            y: (y - half.1) as f32,
+            angle_deg: wrap_deg(pose.angle_deg as f32),
+            scale: pose.scale as f32,
             score: at.score,
         })
     }

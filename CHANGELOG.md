@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.4.0 - unreleased
+
+### Changed
+
+- Positions, angles and scales come from a least-squares fit to the pixels. With
+  noise, the median position error falls from 0.03 to 0.01 px and the median angle
+  error from about 0.1° to 0.01°. Lighting gradients and partly covered objects no
+  longer pull the position to one side. Scores keep their meaning. A search takes
+  about 0.3 ms longer, and up to 16 % longer with rotation and scale.
+- `lowlevel` is covered by the same stability promise as the rest of the API.
+  `lowlevel::Peak` is `#[non_exhaustive]`.
+
+### Removed
+
+- `io::view_from_gray_image`, `io::owned_from_gray_image` and
+  `io::owned_from_dynamic_image`, so that releases of the `image` crate cannot break
+  this API. Use `ImageView::from_slice(img.as_raw(), width, height)` instead, after
+  `to_luma8()` for a `DynamicImage`.
+
 ## 0.3.1 - 2026-12-22
 
 ### Fixed

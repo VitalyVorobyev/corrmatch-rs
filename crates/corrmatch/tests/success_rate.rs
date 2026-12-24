@@ -1,11 +1,12 @@
 //! How often does the default configuration find the right place?
 //!
 //! Each trial cuts a template from a clean scene and searches for it in a noisy
-//! rendering of the same scene. The trials are deterministic.
+//! rendering of the same scene. The trials are deterministic. `accuracy.rs`
+//! measures how exact the positions are.
 
 mod common;
 
-use common::{crop, quantize, render, std_dev, transform, transform_about, Rng, SCENES};
+use common::{crop, quantize, render, std_dev, transform_about, Rng, SCENES};
 use corrmatch::{
     CompileConfig, ImageView, MatchConfig, Matcher, RotationSearch, ScaleSearch, Template,
 };
@@ -30,28 +31,18 @@ fn pick(
     }
 }
 
-/// Searches for upright templates, with the scene moved by a fraction of a pixel
-/// that differs in every trial if `fractional` is set.
-fn check_translation(fractional: bool) {
+#[test]
+fn translation_defaults_find_the_template() {
     const SIZE: usize = 512;
     const TRIALS: usize = 30;
     let mut report = String::new();
     let (mut found, mut total) = (0, 0);
-    let mut errors = Vec::new();
+    let mut worst = 0.0f32;
     for scene in SCENES {
         let clean = render(scene, SIZE, SIZE, 1);
         let reference = quantize(&clean, 0.0, 0);
-        let mut rng = Rng::new(9);
         let images: Vec<_> = (0..TRIALS)
-            .map(|trial| {
-                let seed = 100 + trial as u64;
-                if !fractional {
-                    return ((0.0, 0.0), quantize(&clean, NOISE, seed));
-                }
-                let shift = (rng.unit(), rng.unit());
-                let moved = transform(&clean, SIZE, SIZE, (0.0, 0.0), shift, 0.0, 1.0);
-                (shift, quantize(&moved, NOISE, seed))
-            })
+            .map(|trial| quantize(&clean, NOISE, 100 + trial as u64))
             .collect();
         for (w, h) in [
             (48, 48),
@@ -63,9 +54,8 @@ fn check_translation(fractional: bool) {
         ] {
             let mut rng = Rng::new(5);
             let mut hits = 0;
-            for (shift, noisy) in &images {
-                let margin = usize::from(fractional);
-                let (x, y) = pick(&mut rng, &reference, SIZE, w, h, margin);
+            for noisy in &images {
+                let (x, y) = pick(&mut rng, &reference, SIZE, w, h, 0);
                 let template = Template::new(crop(&reference, SIZE, x, y, w, h), w, h).unwrap();
                 let compiled = template.compile(&CompileConfig::default()).unwrap();
                 let view = ImageView::from_slice(noisy, SIZE, SIZE).unwrap();
@@ -74,11 +64,10 @@ fn check_translation(fractional: bool) {
                     .best_match(view)
                     .unwrap()
                     .unwrap();
-                let (x, y) = (x as f32 + shift.0, y as f32 + shift.1);
-                let error = (m.x - x).abs().max((m.y - y).abs());
+                let error = (m.x - x as f32).abs().max((m.y - y as f32).abs());
                 if error <= 1.0 {
                     hits += 1;
-                    errors.push(error);
+                    worst = worst.max(error);
                 }
             }
             report += &format!("{scene:?} {w}x{h}: {hits}/{TRIALS}\n");
@@ -86,23 +75,8 @@ fn check_translation(fractional: bool) {
             total += TRIALS;
         }
     }
-    errors.sort_by(f32::total_cmp);
-    let [median, most, worst] = [found / 2, found * 95 / 100, found - 1].map(|i| errors[i]);
-    println!(
-        "{report}{found}/{total}, error median {median:.3}, 95 % {most:.3}, worst {worst:.3} px"
-    );
+    println!("{report}{found}/{total}, shift {worst:.3} px");
     assert!(found * 100 >= total * 99, "{report}{found}/{total}");
-    assert!(median < 0.12 && worst < 0.6, "{median} {worst}");
-}
-
-#[test]
-fn templates_at_whole_pixels_are_found() {
-    check_translation(false);
-}
-
-#[test]
-fn templates_between_pixels_are_found() {
-    check_translation(true);
 }
 
 #[test]

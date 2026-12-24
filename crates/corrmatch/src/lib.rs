@@ -63,13 +63,13 @@
 //! - `rayon`: enables [`MatchConfig::parallel`].
 //! - `simd`: picks code compiled for the CPU's vector extensions at run time.
 //!   Useful on x86-64, whose baseline has only SSE2.
-//! - `image-io`: file loading and conversions in the `io` module, using the
-//!   `image` crate.
+//! - `image-io`: file loading in the `io` module.
 //! - `serde`: `Serialize` and `Deserialize` for configurations and results.
 //! - `schemars`: `JsonSchema` for the same types; implies `serde`.
 //! - `tracing`: spans and events for each search stage.
 //!
-//! [`lowlevel`] offers masked scoring and scanning for custom pipelines.
+//! [`lowlevel`] offers masked scoring and scanning for custom pipelines. It is as
+//! stable as the rest of the API.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -98,13 +98,13 @@ pub use search::{Match, Matcher};
 pub use template::Template;
 pub use util::{CorrMatchError, CorrMatchResult};
 
-/// Image I/O helpers available when the `image-io` feature is enabled.
+/// Loading images from files, with the feature `image-io`.
+///
+/// If you already have an image of the `image` crate, no conversion is needed:
+/// pass its buffer to [`ImageView::from_slice`].
 #[cfg(feature = "image-io")]
 pub mod io {
-    pub use crate::image::io::{
-        load_gray16_image, load_gray_image, owned_from_dynamic_image, owned_from_gray_image,
-        view_from_gray_image,
-    };
+    pub use crate::image::io::{load_gray16_image, load_gray_image};
 }
 
 // Compiles the examples in the README.
