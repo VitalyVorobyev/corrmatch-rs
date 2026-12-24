@@ -34,6 +34,9 @@ jobs:
       - name: Benchmark the baseline
         run: |
           git worktree add ../baseline "$(git rev-parse --verify "$BASELINE^{commit}" || git rev-parse --verify "origin/$BASELINE^{commit}")"
+          # The same benchmark for both.
+          cp crates/corrmatch/benches/pipeline.rs ../baseline/crates/corrmatch/benches/
+          cp crates/corrmatch/tests/common/mod.rs ../baseline/crates/corrmatch/tests/common/
           cd ../baseline
           cargo bench -p corrmatch --features rayon,simd --bench pipeline -- --save-baseline before
 
