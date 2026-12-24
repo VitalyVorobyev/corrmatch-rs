@@ -6,7 +6,7 @@
 #[path = "../tests/common/mod.rs"]
 mod common;
 
-use common::{crop, quantize, render, Scene};
+use common::{crop, quantize, render, transform, Scene};
 use corrmatch::{
     CompileConfig, CompiledTemplate, ImageView, MatchConfig, Matcher, Metric, RotationSearch,
     ScaleSearch, Template,
@@ -17,6 +17,9 @@ use std::time::Duration;
 
 struct Fixture {
     image: Vec<u8>,
+    /// A second exposure with other noise, shifted by a fraction of a pixel. The
+    /// templates come from here, so that they never fit the image exactly.
+    reference: Vec<u8>,
     width: usize,
     height: usize,
 }
@@ -24,8 +27,10 @@ struct Fixture {
 impl Fixture {
     fn new(width: usize, height: usize) -> Self {
         let scene = render(Scene::Natural, width, height, 11);
+        let shifted = transform(&scene, width, height, (0.0, 0.0), (0.4, 0.3), 0.0, 1.0);
         Self {
             image: quantize(&scene, 3.0, 12),
+            reference: quantize(&shifted, 3.0, 13),
             width,
             height,
         }
@@ -37,7 +42,12 @@ impl Fixture {
 
     fn template(&self, side: usize) -> Template {
         let (x, y) = (self.width / 2 + 13, self.height / 3 + 7);
-        Template::new(crop(&self.image, self.width, x, y, side, side), side, side).unwrap()
+        Template::new(
+            crop(&self.reference, self.width, x, y, side, side),
+            side,
+            side,
+        )
+        .unwrap()
     }
 }
 

@@ -17,7 +17,7 @@ the browser.
 - **Reproducible.** On one machine, results are identical to the last bit,
   whatever the number of threads and with or without the `simd` feature.
 - **Fast on a CPU.** A 128×128 template is found in a 1.3-megapixel image in
-  about 1 ms, and at any rotation in a 640×480 image in about 6 ms
+  about 1.5 ms, and at any rotation in a 640×480 image in about 7.5 ms
   ([details](#speed)).
 - **Few moving parts.** No GPU, no OpenCV, no `unsafe` code, and one required
   dependency (`thiserror`).
@@ -147,12 +147,14 @@ pixel, the medians are 0.01 px and 0.02° as well.
 
 ## Speed
 
-One core of an Apple M4 Pro, features `rayon` and `simd`:
+On one core, with the `simd` feature:
 
-| Search | Image | 32×32 | 64×64 | 128×128 | 128×128, all cores |
+| Search | Image | Processor | 32×32 | 64×64 | 128×128 |
 |---|---|---|---|---|---|
-| Position | 1280×1024 | 5.5 ms | 1.7 ms | 1.3 ms | 0.7 ms |
-| Position and any rotation | 640×480 | 62 ms | 16 ms | 6.4 ms | 2.3 ms |
+| Position | 1280×1024 | Apple M4 Pro | 5.9 ms | 2.1 ms | 1.5 ms |
+| | | AMD EPYC 9V74 | 11 ms | 4.1 ms | 3.0 ms |
+| Position and any rotation | 640×480 | Apple M4 Pro | 61 ms | 18 ms | 7.5 ms |
+| | | AMD EPYC 9V74 | 98 ms | 27 ms | 13 ms |
 
 Small templates take *longer*, because they cannot be halved as often. See
 [performance](https://github.com/VitalyVorobyev/corrmatch-rs/blob/main/docs/PERFORMANCE.md)

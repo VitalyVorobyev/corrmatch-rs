@@ -1,14 +1,15 @@
 # Changelog
 
-## 0.4.0 - unreleased
+## 0.4.0 - 2026-12-24
 
 ### Changed
 
 - Positions, angles and scales come from a least-squares fit to the pixels. With
   noise, the median position error falls from 0.03 to 0.01 px and the median angle
   error from about 0.1° to 0.01°. Lighting gradients and partly covered objects no
-  longer pull the position to one side. Scores keep their meaning. A search takes
-  about 0.3 ms longer, and up to 16 % longer with rotation and scale.
+  longer pull the position to one side. Scores keep their meaning. The fit adds up
+  to 0.6 ms to a search on an Apple M4 Pro: up to 20 % for position only on one core,
+  and up to 10 % with rotation.
 - `lowlevel` is covered by the same stability promise as the rest of the API.
   `lowlevel::Peak` is `#[non_exhaustive]`.
 
