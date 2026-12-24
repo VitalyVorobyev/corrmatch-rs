@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import numpy as np
@@ -30,4 +31,5 @@ def test_command_line(tmp_path: Path, monkeypatch, capsys) -> None:
     target = tmp_path / "figure.png"
     assert viz.main(["--config", "cli_config.json", "--save", str(target)]) == 0
     assert target.stat().st_size > 10_000
-    assert "angle_deg=22.5" in capsys.readouterr().out
+    angle = re.search(r"angle_deg=([-.\d]+)", capsys.readouterr().out)
+    assert angle is not None and abs(float(angle[1]) - 22.5) < 0.01

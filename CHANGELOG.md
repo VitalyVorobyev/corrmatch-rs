@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.4.1 - 2026-12-24
+
+### Fixed
+
+- Noise in the template no longer pulls the position towards half pixels. On
+  photographs of low contrast, the median error of a 64×64 template falls from 0.06
+  to 0.013 px. On photographs of machine parts, 95 % of the errors are now below
+  0.03 px instead of 0.18 px.
+- Matches lie inside the image and `MatchConfig::region` again. In 0.4.0 the
+  least-squares fit could move them a few pixels out.
+
+### Added
+
+- `MatchConfig::least_squares`. Set it to `false` to skip the fit if you refine
+  matches yourself.
+
+### Changed
+
+- Compiling a 128×128 template takes a third less time, as fast as in 0.3.1. With
+  many candidates, only the matches that are returned are fitted.
+
 ## 0.4.0 - 2026-12-24
 
 ### Changed

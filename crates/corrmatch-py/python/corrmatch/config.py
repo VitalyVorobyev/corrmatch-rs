@@ -143,6 +143,9 @@ class MatchConfig:
             coarsest level passes on four times as many.
         roi_radius: How far, in pixels of the finer level, to search around a
             candidate.
+        least_squares: Fits the position, angle and scale of every returned
+            match to the pixels. ``False`` takes less time and is less accurate;
+            scores are the same.
     """
 
     metric: Literal["zncc", "ssd"] = "zncc"
@@ -154,6 +157,7 @@ class MatchConfig:
     angles: AngleRange | None = None
     beam_width: int = 8
     roi_radius: int = 4
+    least_squares: bool = True
 
     def __post_init__(self) -> None:
         _corrmatch.validate_match_config(self.to_json())

@@ -60,6 +60,10 @@ offset, a gain and a linear gradient of the brightness.
 - **The template is interpolated, not the image.** Interpolating a noisy image
   smooths it by an amount that depends on the position, which biases the result. A
   cubic B-spline through the template pixels keeps fine detail in place.
+- **The pixels are weighted with the gradient of the image, not of the template.**
+  Interpolation smooths the template's own noise too, most of all halfway between
+  pixels, and a plain fit would prefer such places. The noise of the image is
+  independent of the template's, so its gradient has no such preference.
 - **Pixels that do not fit lose weight.** This ignores a covered corner or a
   reflection.
 - **The fit starts from the refined pose.** From the raw grid, the ends of a long
@@ -68,4 +72,6 @@ offset, a gain and a linear gradient of the brightness.
   as along stripes. If it moves too far away, the result of the parabola is kept.
 
 About 4000 pixels are enough, so the cost hardly grows with the template. The fit
-does not change the score, which is that of the nearest whole-pixel position.
+does not change the score, which is that of the best whole-pixel position. So only
+the matches that are returned need it. A caller that refines matches itself can
+disable it (`least_squares`).

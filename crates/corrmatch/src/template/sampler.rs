@@ -14,6 +14,7 @@ use crate::image::ImageView;
 use crate::pixel::Pixel;
 use crate::template::plan::TemplatePlan;
 use crate::util::CorrMatchResult;
+use std::sync::OnceLock;
 
 /// Rotation (degrees, positive turns +x towards +y) and scale of a template.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -66,8 +67,9 @@ pub(crate) struct TemplateSampler {
     /// `filtered[l][p]` equals level `l` of the image pyramid at the pixel whose
     /// centre is `p + (2^l - 1) / 2`.
     filtered: Vec<Vec<f32>>,
-    /// Coefficients of the cubic B-spline through `filtered[0]` minus its mean.
-    spline: Vec<f32>,
+    /// Coefficients of the cubic B-spline through `filtered[0]` minus its mean,
+    /// computed on first use.
+    spline: OnceLock<Vec<f32>>,
 }
 
 impl TemplateSampler {
@@ -85,7 +87,7 @@ impl TemplateSampler {
             );
         }
         let mut sampler = Self {
-            spline: spline_coefficients(&base, width + 2 * pad),
+            spline: OnceLock::new(),
             width,
             height,
             pad,
@@ -176,7 +178,10 @@ impl TemplateSampler {
         let (i, j) = (x as usize, y as usize);
         let (wx, dx) = weights((x - i as f64) as f32);
         let (wy, dy) = weights((y - j as f64) as f32);
-        let rows = self.spline[(j - 1) * self.stride() + i - 1..].chunks(self.stride());
+        let spline = self
+            .spline
+            .get_or_init(|| spline_coefficients(&self.filtered[0], self.stride()));
+        let rows = spline[(j - 1) * self.stride() + i - 1..].chunks(self.stride());
         let (mut value, mut slope) = ([0.0; 4], [0.0; 4]);
         for ((row, w), d) in rows.zip(wy).zip(dy) {
             for ((value, slope), &c) in value.iter_mut().zip(&mut slope).zip(row) {

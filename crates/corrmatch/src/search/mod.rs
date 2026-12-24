@@ -385,31 +385,112 @@ impl<P: Pixel> Search<'_, P> {
     ) -> Vec<Match> {
         let axes = self.compiled.pose_axes(self.cfg.angles);
         let margin = self.compiled.refinement_margin(self.cfg.metric);
-        let mut found: Vec<Match> = Vec::new();
+        let min_score = self.cfg.min_score.unwrap_or(f32::NEG_INFINITY);
+        let mut found: Vec<Localized> = Vec::new();
         let mut count = k.min(candidates.len());
         loop {
             let batch = candidates.drain(..count).collect();
-            let localized = par::map(self.cfg.parallel, batch, |c| {
-                self.localize(c, &axes, offset)
-            });
+            let localized = par::map(self.cfg.parallel, batch, |c| self.localize(c, &axes));
             found.extend(localized.into_iter().flatten());
             // The sort is stable, so ties keep the order of the candidates.
             found.sort_by(|a, b| b.score.total_cmp(&a.score));
-            found = self.separate(found);
-            let to_beat = found.get(k - 1).map_or(f32::NEG_INFINITY, |m| m.score);
+            let kept = self.select(&mut found, k, min_score, &axes);
+            let last = kept.get(k - 1).map(|m| m.score);
             count = candidates
                 .iter()
-                .take_while(|c| c.score + margin > to_beat)
+                .map(|c| c.score + margin)
+                .take_while(|&most| last.map_or(most >= min_score, |last| most > last))
                 .count();
             if count == 0 {
-                break;
+                return kept.iter().map(|m| self.report(m, offset)).collect();
             }
         }
-        found.truncate(k);
-        if let Some(min_score) = self.cfg.min_score {
-            found.retain(|m| m.score >= min_score);
+    }
+
+    /// The first `k` of `found`, sorted best first, that reach `min_score` and are
+    /// further than the minimum distance from all better ones.
+    ///
+    /// Scores are final before the least-squares fit, so only these need it.
+    fn select(
+        &self,
+        found: &mut [Localized],
+        k: usize,
+        min_score: f32,
+        axes: &[PoseAxis],
+    ) -> Vec<Localized> {
+        let distance = f64::from(u32::try_from(self.min_distance).unwrap_or(u32::MAX));
+        let mut kept: Vec<Localized> = Vec::new();
+        let end = found.partition_point(|m| m.score >= min_score);
+        let mut rest = &mut found[..end];
+        while kept.len() < k && !rest.is_empty() {
+            let (next, later) = rest.split_at_mut(rest.len().min(k - kept.len()));
+            let fitted = par::map(self.cfg.parallel, next.to_vec(), |m| self.fit(m, axes));
+            next.copy_from_slice(&fitted);
+            for m in fitted {
+                let near = |o: &Localized| {
+                    let (dx, dy) = (m.at.x - o.at.x, m.at.y - o.at.y);
+                    dx.abs() <= distance && dy.abs() <= distance
+                };
+                if !kept.iter().any(near) {
+                    kept.push(m);
+                }
+            }
+            rest = later;
         }
-        found
+        kept
+    }
+
+    /// Fits position and pose to the pixels, unless that is done or disabled.
+    fn fit(&self, mut m: Localized, axes: &[PoseAxis]) -> Localized {
+        if !m.fitted && self.cfg.least_squares {
+            let image = self.pyramid.level(0);
+            if let Some(end) = least_squares::refine(self.compiled.sampler(), image, m.at, axes) {
+                m.at = self.inside(end, m.at);
+            }
+        }
+        m.fitted = true;
+        m
+    }
+
+    /// Moves `at` so that the template lies inside the image, as at `start`.
+    fn inside(&self, at: Placement, start: Placement) -> Placement {
+        let image = self.pyramid.level(0);
+        let (sin, cos) = at.pose.angle_deg.to_radians().sin_cos();
+        let (sin, cos) = (sin.abs() * at.pose.scale, cos.abs() * at.pose.scale);
+        let (half_x, half_y) = self.half();
+        let clamp = |v: f64, start: f64, reach: f64, size: usize| {
+            let last = (size - 1) as f64 - reach;
+            v.clamp(reach.min(start), last.max(start))
+        };
+        Placement {
+            x: clamp(at.x, start.x, cos * half_x + sin * half_y, image.width()),
+            y: clamp(at.y, start.y, sin * half_x + cos * half_y, image.height()),
+            ..at
+        }
+    }
+
+    /// Distance from the template's first to its middle column and row.
+    fn half(&self) -> (f64, f64) {
+        (
+            0.5 * (self.compiled.width() - 1) as f64,
+            0.5 * (self.compiled.height() - 1) as f64,
+        )
+    }
+
+    /// The match in the coordinates of the whole image. `offset` is the position
+    /// of the searched region.
+    fn report(&self, m: &Localized, offset: (usize, usize)) -> Match {
+        let half = self.half();
+        let (x, y) = (m.at.x + offset.0 as f64, m.at.y + offset.1 as f64);
+        Match {
+            center_x: x as f32,
+            center_y: y as f32,
+            x: (x - half.0) as f32,
+            y: (y - half.1) as f32,
+            angle_deg: wrap_deg(m.at.pose.angle_deg as f32),
+            scale: m.at.pose.scale as f32,
+            score: m.score,
+        }
     }
 
     /// Refines a full-resolution candidate beyond the search grid.
@@ -417,16 +498,10 @@ impl<P: Pixel> Search<'_, P> {
     /// For angle and scale in turn, the step is halved until it reaches the
     /// configured minimum, moving whenever a neighbour scores higher. Parabolas
     /// through the neighbouring scores then give the pose and, for that pose,
-    /// the position. From there, least squares fit all of them together; the
-    /// score is not affected. `offset` is the position of the searched region.
+    /// the position.
     ///
     /// Returns `None` if no pose within the limits fits the image.
-    fn localize(
-        &self,
-        best: Candidate,
-        axes: &[PoseAxis],
-        offset: (usize, usize),
-    ) -> Option<Match> {
+    fn localize(&self, best: Candidate, axes: &[PoseAxis]) -> Option<Localized> {
         let _span = trace_span!("final_refinement").entered();
         let mut at = Located {
             x: best.x,
@@ -469,42 +544,16 @@ impl<P: Pixel> Search<'_, P> {
         let shift_x = peak_offset(scores[1][0], scores[1][1], scores[1][2]);
         let shift_y = peak_offset(scores[0][1], scores[1][1], scores[2][1]);
         let anchor = self.compiled.geometry(0).anchor;
-        let half = (
-            0.5 * (self.compiled.width() - 1) as f64,
-            0.5 * (self.compiled.height() - 1) as f64,
-        );
-        let start = Placement {
-            x: f64::from(at.x - anchor.0) + f64::from(shift_x) + half.0,
-            y: f64::from(at.y - anchor.1) + f64::from(shift_y) + half.1,
-            pose: at.pose,
-        };
-        let image = self.pyramid.level(0);
-        let end = least_squares::refine(self.compiled.sampler(), image, start, axes);
-        let Placement { x, y, pose } = end.unwrap_or(start);
-        let (x, y) = (x + offset.0 as f64, y + offset.1 as f64);
-        Some(Match {
-            center_x: x as f32,
-            center_y: y as f32,
-            x: (x - half.0) as f32,
-            y: (y - half.1) as f32,
-            angle_deg: wrap_deg(pose.angle_deg as f32),
-            scale: pose.scale as f32,
+        let half = self.half();
+        Some(Localized {
+            at: Placement {
+                x: f64::from(at.x - anchor.0) + f64::from(shift_x) + half.0,
+                y: f64::from(at.y - anchor.1) + f64::from(shift_y) + half.1,
+                pose: at.pose,
+            },
             score: at.score,
+            fitted: false,
         })
-    }
-
-    /// Keeps matches, sorted best first, that are further than the minimum
-    /// distance from all better ones. Candidates can meet while localized.
-    fn separate(&self, found: Vec<Match>) -> Vec<Match> {
-        let distance = self.min_distance as f32;
-        let mut kept: Vec<Match> = Vec::with_capacity(found.len());
-        for m in found {
-            let near = |o: &Match| (m.x - o.x).abs() <= distance && (m.y - o.y).abs() <= distance;
-            if !kept.iter().any(near) {
-                kept.push(m);
-            }
-        }
-        kept
     }
 
     /// Moves to `pose`, and to the best placement next to the current one, if
@@ -562,4 +611,13 @@ struct Located {
     y: i32,
     pose: Pose,
     score: f32,
+}
+
+/// A match in the coordinates of the searched region.
+#[derive(Clone, Copy, Debug)]
+struct Localized {
+    at: Placement,
+    score: f32,
+    /// The least-squares fit has been done.
+    fitted: bool,
 }

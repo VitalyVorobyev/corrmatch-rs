@@ -7,6 +7,12 @@
 //! `g ∂T/∂p` per pose parameter `p`, and every iteration solves one small
 //! linear system. Only the template is interpolated, never the noisy image.
 //!
+//! Interpolation smooths the template's own noise, most of all halfway between
+//! pixels, so plain least squares prefer such places. The noise of `∂T/∂p` and `T`
+//! is correlated there. The equations of the pose are therefore weighted with the
+//! gradient of the image instead, whose noise is independent of the template's:
+//! two-stage least squares, with the image gradient as the instrument.
+//!
 //! Pixels that do not fit, such as those of an object in front, lose weight.
 
 use crate::bank::PoseAxis;
@@ -38,6 +44,9 @@ const REACH: f64 = 5.0;
 const EXPECTED_SHIFT: f64 = 0.5;
 /// Residuals of this many standard deviations count half.
 const HALF_WEIGHT: f64 = 2.0;
+/// The weights change with the pose, which a step does not foresee. With normal
+/// noise it is about this factor too short.
+const STRETCH: f64 = 1.33;
 /// Template pixels left out at the border, where the gradient is unknown.
 const BORDER: f64 = 1.0;
 
@@ -74,7 +83,7 @@ pub(crate) fn refine<P: Pixel>(
     }
     let mut at = start;
     let mut lighting = None;
-    for _ in 0..MAX_ITERATIONS {
+    for iteration in 0..MAX_ITERATIONS {
         let shift = [
             at.x - start.x,
             at.y - start.y,
@@ -85,7 +94,10 @@ pub(crate) fn refine<P: Pixel>(
             return None;
         }
         let sums = Sums::collect(sampler, image, &at, free, radius, lighting)?;
-        let (step, next_lighting) = sums.solve(shift)?;
+        let (mut step, next_lighting) = sums.solve(shift)?;
+        if lighting.is_some() {
+            step.iter_mut().for_each(|s| *s *= STRETCH);
+        }
         lighting = Some(next_lighting);
         at.x += step[0];
         at.y += step[1];
@@ -110,7 +122,8 @@ pub(crate) fn refine<P: Pixel>(
             free[kind] = limited == pose;
             at.pose = limited;
         }
-        if step.iter().all(|s| s.abs() < TOLERANCE) {
+        // The first iteration has no weights yet.
+        if iteration > 0 && step.iter().all(|s| s.abs() < TOLERANCE) {
             break;
         }
     }
@@ -126,9 +139,14 @@ struct Lighting {
     sigma: f64,
 }
 
-/// Weighted sums of all products of two columns (upper triangle).
+/// Weighted sums of products of two columns.
 struct Sums {
+    /// Every row is one equation. Those of the pose are weighted with the image
+    /// gradient, all others with their own column; of these, only the upper
+    /// triangle is filled.
     products: [[f64; COLUMNS]; COLUMNS],
+    /// Products of the pose's weights with each other (lower triangle).
+    weights: [[f64; UNKNOWNS - POSE]; UNKNOWNS - POSE],
     /// Weighted sum of the absolute residuals of the previous lighting.
     residuals: f64,
     pixels: usize,
@@ -143,6 +161,9 @@ struct Samples {
     value: Column,
     du: Column,
     dv: Column,
+    /// Gradient of the image along the template's axes.
+    image_du: Column,
+    image_dv: Column,
 }
 
 /// What stays the same for all pixels of an iteration.
@@ -150,6 +171,8 @@ struct Model {
     /// Sine and cosine divided by the scale.
     sin: f32,
     cos: f32,
+    /// Square of the scale.
+    area: f32,
     /// Factors of the angle and scale columns, zero if the parameter is fixed.
     /// They turn both into lengths, the shift at the template's corners.
     turn: f32,
@@ -191,6 +214,7 @@ impl Sums {
         let model = Model {
             sin: sin as f32,
             cos: cos as f32,
+            area: (scale * scale) as f32,
             turn: factor(free[0]),
             grow: factor(free[1]),
             per_radius,
@@ -204,12 +228,13 @@ impl Sums {
 
         let mut sums = Self {
             products: [[0.0; COLUMNS]; COLUMNS],
+            weights: [[0.0; UNKNOWNS - POSE]; UNKNOWNS - POSE],
             residuals: 0.0,
             pixels: 0,
         };
         let mut samples = Samples::new();
-        for y in whole(at.y - reach_y, at.y + reach_y, image.height()) {
-            let row = image.row(y)?;
+        for y in inner(at.y - reach_y, at.y + reach_y, image.height()) {
+            let (above, row, below) = (image.row(y - 1)?, image.row(y)?, image.row(y + 1)?);
             let dy = y as f64 - at.y;
             // The columns with |u| <= half_u and |v| <= half_v.
             let (mut low, mut high) = (-reach_x, reach_x);
@@ -221,7 +246,7 @@ impl Sums {
                     high = f64::NEG_INFINITY;
                 }
             }
-            let columns = whole(at.x + low, at.x + high, image.width());
+            let columns = inner(at.x + low, at.x + high, image.width());
             let first = (y * row_shift + skip - columns.start % skip) % skip;
             for x in columns.skip(first).step_by(skip) {
                 let dx = x as f64 - at.x;
@@ -230,6 +255,10 @@ impl Sums {
                 samples.image[i] = row[x].to_f32() - level;
                 (samples.u[i], samples.v[i]) = (u as f32, v as f32);
                 (samples.value[i], samples.du[i], samples.dv[i]) = sampler.smooth(u + cx, v + cy);
+                let near = [above, row, below].map(|r| [r[x - 1], r[x], r[x + 1]]);
+                let (gx, gy) = gradient(near.map(|r| r.map(|v| v.to_f32() - level)));
+                samples.image_du[i] = model.area * (model.cos * gx + model.sin * gy);
+                samples.image_dv[i] = model.area * (model.cos * gy - model.sin * gx);
                 samples.len += 1;
                 if samples.len == CHUNK {
                     sums.add(&mut samples, &model);
@@ -244,18 +273,27 @@ impl Sums {
     fn add(&mut self, samples: &mut Samples, model: &Model) {
         let n = std::mem::take(&mut samples.len);
         self.pixels += n;
-        let Samples { u, v, du, dv, .. } = &*samples;
+        let Samples { u, v, .. } = &*samples;
         let Model { sin, cos, .. } = *model;
         let ones = |i| f32::from(u8::from(i < n));
+        let pose = |du: &Column, dv: &Column| -> [Column; UNKNOWNS - POSE] {
+            [
+                std::array::from_fn(|i| sin * dv[i] - cos * du[i]),
+                std::array::from_fn(|i| -(sin * du[i] + cos * dv[i])),
+                std::array::from_fn(|i| (du[i] * v[i] - dv[i] * u[i]) * model.turn),
+                std::array::from_fn(|i| -(du[i] * u[i] + dv[i] * v[i]) * model.grow),
+            ]
+        };
+        let [dx, dy, turn, grow] = pose(&samples.du, &samples.dv);
         let columns: [Column; COLUMNS] = [
             std::array::from_fn(ones),
             samples.value,
             std::array::from_fn(|i| u[i] * model.per_radius),
             std::array::from_fn(|i| v[i] * model.per_radius),
-            std::array::from_fn(|i| sin * dv[i] - cos * du[i]),
-            std::array::from_fn(|i| -(sin * du[i] + cos * dv[i])),
-            std::array::from_fn(|i| (du[i] * v[i] - dv[i] * u[i]) * model.turn),
-            std::array::from_fn(|i| -(du[i] * u[i] + dv[i] * v[i]) * model.grow),
+            dx,
+            dy,
+            turn,
+            grow,
             samples.image,
         ];
         let mut weights: Column = std::array::from_fn(ones);
@@ -272,20 +310,76 @@ impl Sums {
             }
             self.residuals += dot(&weights, &residuals);
         }
-        for (j, products) in self.products.iter_mut().enumerate() {
-            let weighted: Column = std::array::from_fn(|i| weights[i] * columns[j][i]);
-            for (product, column) in products.iter_mut().zip(&columns).skip(j) {
+        let weigh = |column: &Column| -> Column { std::array::from_fn(|i| weights[i] * column[i]) };
+        for (j, column) in columns.iter().enumerate() {
+            if (POSE..IMAGE).contains(&j) {
+                continue;
+            }
+            let weighted = weigh(column);
+            for (product, column) in self.products[j].iter_mut().zip(&columns).skip(j) {
+                *product += dot(&weighted, column);
+            }
+        }
+        // The scale of these equations does not matter, so they can do without the
+        // gain between image and template.
+        let equations = pose(&samples.image_du, &samples.image_dv);
+        for (j, equation) in equations.iter().enumerate() {
+            let weighted = weigh(equation);
+            for (product, column) in self.products[POSE + j].iter_mut().zip(&columns) {
+                *product += dot(&weighted, column);
+            }
+            for (product, column) in self.weights[j].iter_mut().zip(&equations).take(j + 1) {
                 *product += dot(&weighted, column);
             }
         }
     }
 
+    /// The normal equations of two-stage least squares, `AᵀS⁻¹A`, where `A` holds the
+    /// equations and `S` the products of their weights, which is how noise in the
+    /// equations correlates. With its own columns as weights, `A` is the result.
+    fn normal(&self) -> [[f64; COLUMNS]; UNKNOWNS] {
+        const WIDTH: usize = UNKNOWNS + COLUMNS;
+        // The rows of `[S | A]`, which elimination turns into `[Lᵀ | L⁻¹A]`.
+        let mut m = [[0.0; WIDTH]; UNKNOWNS];
+        for (j, row) in m.iter_mut().enumerate() {
+            for (k, value) in row[..UNKNOWNS].iter_mut().enumerate() {
+                let (low, high) = (j.min(k), j.max(k));
+                *value = if low >= POSE {
+                    self.weights[high - POSE][low - POSE]
+                } else if high >= POSE {
+                    self.products[high][low]
+                } else {
+                    self.products[low][high]
+                };
+            }
+            row[UNKNOWNS..].copy_from_slice(&self.products[j]);
+            if j < POSE {
+                for k in 0..j {
+                    row[UNKNOWNS + k] = self.products[k][j];
+                }
+            }
+        }
+        for j in 0..UNKNOWNS {
+            let own = if j < POSE {
+                self.products[j][j]
+            } else {
+                self.weights[j - POSE][j - POSE]
+            };
+            if m[j][j] > DEPENDENT * own {
+                eliminate(&mut m, j);
+            } else {
+                // This equation adds nothing to those above.
+                m[j] = [0.0; WIDTH];
+            }
+        }
+        std::array::from_fn(|j| {
+            std::array::from_fn(|k| m.iter().map(|r| r[UNKNOWNS + j] * r[UNKNOWNS + k]).sum())
+        })
+    }
+
     /// Solves for the lighting and the step `(x, y, angle, scale)` in pixels at
     /// the template's corners. `shift` is the distance from the start so far.
-    fn solve(
-        mut self,
-        shift: [f64; UNKNOWNS - POSE],
-    ) -> Option<([f64; UNKNOWNS - POSE], Lighting)> {
+    fn solve(self, shift: [f64; UNKNOWNS - POSE]) -> Option<([f64; UNKNOWNS - POSE], Lighting)> {
         let p = &self.products;
         let n = p[0][0];
         let covariance = |j: usize, k: usize| (p[j][k] - p[0][j] * p[0][k] / n) / n;
@@ -298,11 +392,12 @@ impl Sums {
         // trust the start in comparison.
         let noise = (image - gain * covariance(1, IMAGE)).max(0.0);
         let trust = noise / (gain * EXPECTED_SHIFT).powi(2);
+        let mut normal = self.normal();
         for (j, shift) in (POSE..).zip(shift) {
-            self.products[j][j] += trust;
-            self.products[j][IMAGE] -= trust * gain * shift;
+            normal[j][j] += trust;
+            normal[j][IMAGE] -= trust * gain * shift;
         }
-        let q = cholesky(&self.products)?;
+        let q = cholesky(&normal)?;
         let gain = q[1];
         if gain <= 0.0 {
             return None;
@@ -311,8 +406,7 @@ impl Sums {
             // For a normal distribution, the mean absolute value times 1.25.
             1.25 * self.residuals / n
         } else {
-            let explained: f64 = (0..UNKNOWNS).map(|j| q[j] * self.products[j][IMAGE]).sum();
-            ((self.products[IMAGE][IMAGE] - explained).max(0.0) / n).sqrt()
+            noise.sqrt()
         };
         let lighting = Lighting {
             offset: q[0],
@@ -336,15 +430,26 @@ impl Samples {
             value: empty,
             du: empty,
             dv: empty,
+            image_du: empty,
+            image_dv: empty,
         }
     }
 }
 
-/// The integers in `low..=high` that are below `size`.
-fn whole(low: f64, high: f64, size: usize) -> std::ops::Range<usize> {
+/// The integers in `low..=high` that have neighbours on both sides in `0..size`.
+fn inner(low: f64, high: f64, size: usize) -> std::ops::Range<usize> {
     // Negative and NaN values become 0 in the conversion.
-    let end = ((high + 1.0).floor() as usize).min(size);
-    (low.ceil() as usize).min(end)..end
+    let end = ((high + 1.0).floor() as usize).min(size.saturating_sub(1));
+    (low.ceil() as usize).clamp(1, end.max(1))..end
+}
+
+/// Scharr gradient at the middle of 3x3 pixels, per pixel.
+fn gradient([a, b, c]: [[f32; 3]; 3]) -> (f32, f32) {
+    let across = |low: [f32; 3], high: [f32; 3]| {
+        (3.0 * (high[0] - low[0]) + 10.0 * (high[1] - low[1]) + 3.0 * (high[2] - low[2])) / 32.0
+    };
+    let column = |i: usize| [a[i], b[i], c[i]];
+    (across(column(0), column(2)), across(a, c))
 }
 
 fn dot(a: &Column, b: &Column) -> f64 {
@@ -362,28 +467,36 @@ fn dot(a: &Column, b: &Column) -> f64 {
     sums.iter().map(|&sum| f64::from(sum)).sum()
 }
 
+/// Pivots below this fraction of the diagonal mean that columns depend on each other.
+const DEPENDENT: f64 = 1e-7;
+
+/// Divides row `j` by the root of its pivot and removes it from the rows below, in
+/// a matrix that is symmetric in its first [`UNKNOWNS`] columns.
+fn eliminate<const N: usize>(m: &mut [[f64; N]; UNKNOWNS], j: usize) {
+    let pivot = m[j][j].sqrt();
+    m[j].iter_mut().skip(j).for_each(|v| *v /= pivot);
+    let row = m[j];
+    for (r, lower) in m.iter_mut().enumerate().skip(j + 1) {
+        for (value, above) in lower.iter_mut().zip(&row).skip(r) {
+            *value -= row[r] * above;
+        }
+    }
+}
+
 /// Solves the normal equations; the right-hand side is the last column.
 ///
 /// Unknowns whose column is all zero stay zero. Returns `None` if the other
 /// columns depend on each other.
-fn cholesky(products: &[[f64; COLUMNS]; COLUMNS]) -> Option<[f64; UNKNOWNS]> {
-    const DEPENDENT: f64 = 1e-7;
+fn cholesky(products: &[[f64; COLUMNS]; UNKNOWNS]) -> Option<[f64; UNKNOWNS]> {
     let mut m = *products;
     for j in 0..UNKNOWNS {
         if products[j][j] == 0.0 {
             continue;
         }
-        if m[j][j] <= DEPENDENT * products[j][j] {
+        if m[j][j].is_nan() || m[j][j] <= DEPENDENT * products[j][j] {
             return None;
         }
-        let pivot = m[j][j].sqrt();
-        m[j][j..].iter_mut().for_each(|v| *v /= pivot);
-        let row = m[j];
-        for r in j + 1..UNKNOWNS {
-            for k in r..COLUMNS {
-                m[r][k] -= row[r] * row[k];
-            }
-        }
+        eliminate(&mut m, j);
     }
     let mut q = [0.0; UNKNOWNS];
     for j in (0..UNKNOWNS).rev() {
